@@ -105,8 +105,10 @@ impl IpGuardState {
         };
         let mut args = vec!["-u", "dropbear", "--no-pager", "--since", since];
         if !self.journal_seeded {
-            // Bound the one-time seed so a large journal cannot stall the daemon.
-            args.extend(["-n", "3000"]);
+            // journalctl applies -n from the START of --since, so use -r to read
+            // the newest entries first. This one-time seed covers sessions that
+            // logged in before auth.log migration (including old -EF children).
+            args.push("-r");
         }
         if let Ok(res) = Command::new("journalctl").args(&args).output() {
             if res.status.success() {
