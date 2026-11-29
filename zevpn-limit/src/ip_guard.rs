@@ -11,6 +11,7 @@ const XRAY_REJECT_LOG: &str = "/var/log/xray/ip-reject.log";
 const SSH_IP_LIMIT_DIR: &str = "/etc/kyt/limit/ssh/ip";
 const WS_PEERS_DIR: &str = "/run/ws-peers";
 const ALERT_COOLDOWN: Duration = Duration::from_secs(600);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_REJECT_LOG_BYTES: u64 = 1024 * 1024;
 const INITIAL_AUTH_TAIL_BYTES: u64 = 256 * 1024;
 const SSH_REQUIRED_STRIKES: u8 = 2;
@@ -19,6 +20,10 @@ pub struct IpGuardState {
     reject_log_offset: u64,
     auth_log_offset: u64,
     auth_initialized: bool,
+    use_journald: bool,
+    journal_seeded: bool,
+    blind_cycles: u8,
+    last_heartbeat: Instant,
     last_alert: HashMap<String, Instant>,
     pid_cache: HashMap<u32, (String, String)>,
     ssh_strikes: HashMap<String, u8>,
@@ -31,6 +36,10 @@ impl IpGuardState {
             reject_log_offset: initial_offset,
             auth_log_offset: 0,
             auth_initialized: false,
+            use_journald: false,
+            journal_seeded: false,
+            blind_cycles: 0,
+            last_heartbeat: Instant::now(),
             last_alert: HashMap::new(),
             pid_cache: HashMap::new(),
             ssh_strikes: HashMap::new(),
@@ -57,33 +66,16 @@ impl IpGuardState {
         true
     }
 
-    fn read_auth_log_delta(&mut self) -> String {
-        let path = if Path::new("/var/log/auth.log").exists() {
-            Some("/var/log/auth.log")
+    fn read_auth_file_delta(&mut self) -> Option<String> {
+        let log_path = if Path::new("/var/log/auth.log").exists() {
+            "/var/log/auth.log"
         } else if Path::new("/var/log/secure").exists() {
-            Some("/var/log/secure")
+            "/var/log/secure"
         } else {
-            None
+            return None;
         };
 
-        let Some(log_path) = path else {
-            if !self.auth_initialized {
-                self.auth_initialized = true;
-                if let Ok(res) = Command::new("journalctl")
-                    .args(["-u", "dropbear", "--no-pager", "-n", "2000"])
-                    .output()
-                {
-                    if res.status.success() {
-                        return String::from_utf8_lossy(&res.stdout).into_owned();
-                    }
-                }
-            }
-            return String::new();
-        };
-
-        let Ok(meta) = fs::metadata(log_path) else {
-            return String::new();
-        };
+        let meta = fs::metadata(log_path).ok()?;
         let len = meta.len();
 
         if !self.auth_initialized {
@@ -94,21 +86,53 @@ impl IpGuardState {
         }
 
         if len == self.auth_log_offset {
-            return String::new();
+            return Some(String::new());
         }
 
-        let Ok(mut f) = File::open(log_path) else {
-            return String::new();
-        };
-        if f.seek(SeekFrom::Start(self.auth_log_offset)).is_err() {
-            return String::new();
-        }
+        let mut f = File::open(log_path).ok()?;
+        f.seek(SeekFrom::Start(self.auth_log_offset)).ok()?;
         let mut raw = Vec::new();
-        if f.read_to_end(&mut raw).is_err() {
-            return String::new();
-        }
+        f.read_to_end(&mut raw).ok()?;
         self.auth_log_offset = len;
-        String::from_utf8_lossy(&raw).into_owned()
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    }
+
+    fn read_journald_delta(&mut self) -> String {
+        let since = if self.journal_seeded {
+            "-2 min"
+        } else {
+            "-12 hours"
+        };
+        if let Ok(res) = Command::new("journalctl")
+            .args(["-u", "dropbear", "--no-pager", "--since", since])
+            .output()
+        {
+            if res.status.success() {
+                self.journal_seeded = true;
+                return String::from_utf8_lossy(&res.stdout).into_owned();
+            }
+        }
+        String::new()
+    }
+
+    fn collect_dropbear_log_delta(&mut self, live_count: usize) -> String {
+        let mut out = String::new();
+        if let Some(file_delta) = self.read_auth_file_delta() {
+            if file_delta.contains("dropbear[") {
+                self.use_journald = false;
+            }
+            out.push_str(&file_delta);
+        } else {
+            self.use_journald = true;
+        }
+
+        if self.use_journald || (!self.journal_seeded && live_count > 1 && self.pid_cache.is_empty() && !out.contains("dropbear[")) {
+            if !out.contains("dropbear[") && live_count > 1 {
+                self.use_journald = true;
+            }
+            out.push_str(&self.read_journald_delta());
+        }
+        out
     }
 
     async fn poll_xray_rejections(&mut self, notifier: &TelegramNotifier, dry_run: bool) {
@@ -198,7 +222,7 @@ impl IpGuardState {
 
         self.pid_cache.retain(|pid, _| live_pids.contains_key(pid));
 
-        let delta = self.read_auth_log_delta();
+        let delta = self.collect_dropbear_log_delta(live_pids.len());
         if !delta.is_empty() {
             for line in delta.lines() {
                 if !line.contains("Password auth succeeded for '") {
@@ -219,6 +243,20 @@ impl IpGuardState {
             }
         }
 
+        if live_pids.len() > 1 && self.pid_cache.is_empty() {
+            self.blind_cycles = self.blind_cycles.saturating_add(1);
+            if self.blind_cycles == 2 {
+                eprintln!(
+                    "[WARN] ssh tracking blind: live={} tracked=0; enabling journald fallback",
+                    live_pids.len()
+                );
+                self.use_journald = true;
+                self.journal_seeded = false;
+            }
+        } else {
+            self.blind_cycles = 0;
+        }
+
         let mut by_user: HashMap<String, HashMap<String, HashMap<String, Vec<(u32, u64)>>>> =
             HashMap::new();
         for (&pid, (user, raw_ip)) in &self.pid_cache {
@@ -236,6 +274,8 @@ impl IpGuardState {
 
         let active_users: HashSet<String> = by_user.keys().cloned().collect();
         self.ssh_strikes.retain(|u, _| active_users.contains(u));
+
+        let mut over_limit_count = 0usize;
 
         for (user, id_map) in by_user {
             let limit = read_ssh_ip_limit(&user);
@@ -303,6 +343,7 @@ impl IpGuardState {
                 self.ssh_strikes.remove(&user);
                 continue;
             }
+            over_limit_count += 1;
 
             let strikes = self.ssh_strikes.entry(user.clone()).or_insert(0);
             *strikes = strikes.saturating_add(1);
@@ -333,6 +374,18 @@ impl IpGuardState {
                     notifier.send_html(&html).await;
                 }
             }
+        }
+
+        if self.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
+            self.last_heartbeat = Instant::now();
+            let src = if self.use_journald { "journald" } else { "auth.log" };
+            eprintln!(
+                "[INFO] ssh heartbeat live={} tracked={} over_limit={} source={}",
+                live_pids.len(),
+                self.pid_cache.len(),
+                over_limit_count,
+                src
+            );
         }
     }
 }

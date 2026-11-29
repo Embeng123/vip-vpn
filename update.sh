@@ -284,6 +284,18 @@ sync_multi_transport_configs() {
     done
     systemctl daemon-reload >/dev/null 2>&1 || true
 
+    # Arahkan log Dropbear ke syslog (/var/log/auth.log) tanpa flag -E agar zevpn-limit 0-fork
+    if [[ ! -f /etc/systemd/system/dropbear.service.d/syslog.conf ]] && systemctl cat dropbear.service 2>/dev/null | grep -q -- "-EF"; then
+        mkdir -p /etc/systemd/system/dropbear.service.d
+        cat >/etc/systemd/system/dropbear.service.d/syslog.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=/usr/sbin/dropbear -F -p "$DROPBEAR_PORT" -W "$DROPBEAR_RECEIVE_WINDOW" $DROPBEAR_EXTRA_ARGS
+DROPIN
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl restart dropbear >/dev/null 2>&1 || true
+    fi
+
     # 2c0. Kurangi beban log HAProxy (option tcplog -> option dontlog-normal)
     if [[ -f /etc/haproxy/haproxy.cfg ]] && grep -qE '^[[:space:]]*option[[:space:]]+tcplog' /etc/haproxy/haproxy.cfg; then
         cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak.log

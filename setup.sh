@@ -684,6 +684,17 @@ print_install "Menginstall Dropbear"
 # // Installing Dropbear
 apt-get install dropbear -y > /dev/null 2>&1
 wget -q -O /etc/default/dropbear "${REPO}limit/dropbear.conf"
+    # Arahkan log Dropbear ke syslog (/var/log/auth.log) tanpa flag -E agar zevpn-limit 0-fork
+    if [[ ! -f /etc/systemd/system/dropbear.service.d/syslog.conf ]] && systemctl cat dropbear.service 2>/dev/null | grep -q -- "-EF"; then
+        mkdir -p /etc/systemd/system/dropbear.service.d
+        cat >/etc/systemd/system/dropbear.service.d/syslog.conf <<'DROPIN'
+[Service]
+ExecStart=
+ExecStart=/usr/sbin/dropbear -F -p "$DROPBEAR_PORT" -W "$DROPBEAR_RECEIVE_WINDOW" $DROPBEAR_EXTRA_ARGS
+DROPIN
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl restart dropbear >/dev/null 2>&1 || true
+    fi
 chmod +x /etc/default/dropbear
 /etc/init.d/dropbear restart
 /etc/init.d/dropbear status
