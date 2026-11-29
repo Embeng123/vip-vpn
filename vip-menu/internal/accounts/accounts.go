@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -828,12 +829,54 @@ func RenewSSHAccount(user string, addDays int) (string, error) {
 
 // ---------- Login Checks & Maintenance ----------
 
+func IPToIdentityKey(ipStr string) string {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return ipStr
+	}
+	if v4 := ip.To4(); v4 != nil {
+		mask := net.CIDRMask(20, 32)
+		return fmt.Sprintf("%s/20", v4.Mask(mask).String())
+	}
+	mask := net.CIDRMask(56, 128)
+	return fmt.Sprintf("%s/56", ip.Mask(mask).String())
+}
+
+func isLoopbackIP(ip string) bool {
+	return ip == "127.0.0.1" || ip == "::1" || strings.HasPrefix(ip, "127.")
+}
+
+func ResolveRealIP(ipField string) string {
+	s := strings.TrimSpace(ipField)
+	var port string
+	if strings.HasPrefix(s, "127.0.0.1:") {
+		port = strings.TrimPrefix(s, "127.0.0.1:")
+	} else if strings.HasPrefix(s, "[::1]:") {
+		port = strings.TrimPrefix(s, "[::1]:")
+	}
+	if port != "" {
+		realIP := readTrimmed(filepath.Join("/run/ws-peers", port), "")
+		if realIP == "" || isLoopbackIP(realIP) {
+			return ""
+		}
+		return realIP
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil {
+		s = host
+	}
+	s = strings.Trim(s, "[]")
+	if s == "" || isLoopbackIP(s) {
+		return ""
+	}
+	return s
+}
+
 func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 	userSet := make(map[string]struct{}, len(users))
 	for _, u := range users {
 		userSet[u] = struct{}{}
 	}
-	activeIPs := make(map[string]map[string]struct{})
+	activeByID := make(map[string]map[string]map[string]struct{})
 
 	if f, err := os.Open(logPath); err == nil {
 		defer f.Close()
@@ -852,17 +895,22 @@ func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 			if len(fields) < 3 {
 				continue
 			}
-			ip := strings.TrimPrefix(fields[2], "tcp:")
-			if colon := strings.IndexByte(ip, ':'); colon >= 0 {
-				ip = ip[:colon]
+			raw := strings.TrimPrefix(strings.TrimPrefix(fields[2], "tcp:"), "udp:")
+			if host, _, err := net.SplitHostPort(raw); err == nil {
+				raw = host
 			}
-			if ip == "" || ip == "127.0.0.1" {
+			ip := strings.Trim(raw, "[]")
+			if ip == "" || isLoopbackIP(ip) {
 				continue
 			}
-			if activeIPs[email] == nil {
-				activeIPs[email] = make(map[string]struct{})
+			idKey := IPToIdentityKey(ip)
+			if activeByID[email] == nil {
+				activeByID[email] = make(map[string]map[string]struct{})
 			}
-			activeIPs[email][ip] = struct{}{}
+			if activeByID[email][idKey] == nil {
+				activeByID[email][idKey] = make(map[string]struct{})
+			}
+			activeByID[email][idKey][ip] = struct{}{}
 		}
 	}
 
@@ -870,23 +918,33 @@ func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
 	fmt.Fprintf(&b, "  %s ACTIVE LOGINS\n", strings.ToUpper(string(p)))
 	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
-	if len(activeIPs) == 0 {
+	if len(activeByID) == 0 {
 		b.WriteString("  No active sessions.\n")
 		return b.String()
 	}
-	names := make([]string, 0, len(activeIPs))
-	for u := range activeIPs {
+	names := make([]string, 0, len(activeByID))
+	for u := range activeByID {
 		names = append(names, u)
 	}
 	sort.Strings(names)
 	for _, u := range names {
-		ips := make([]string, 0, len(activeIPs[u]))
-		for ip := range activeIPs[u] {
-			ips = append(ips, ip)
+		idKeys := make([]string, 0, len(activeByID[u]))
+		rawTotal := 0
+		for idKey, ipSet := range activeByID[u] {
+			idKeys = append(idKeys, idKey)
+			rawTotal += len(ipSet)
 		}
-		sort.Strings(ips)
+		sort.Strings(idKeys)
 		lim := readTrimmed(filepath.Join(protoIPLimitDir(p), u), "-")
-		fmt.Fprintf(&b, "  %-16s [%d/%s IP]  %s\n", u, len(ips), lim, strings.Join(ips, ", "))
+		fmt.Fprintf(&b, "  %-16s [%d/%s ID | %d IP]\n", u, len(idKeys), lim, rawTotal)
+		for _, idKey := range idKeys {
+			ips := make([]string, 0, len(activeByID[u][idKey]))
+			for ip := range activeByID[u][idKey] {
+				ips = append(ips, ip)
+			}
+			sort.Strings(ips)
+			fmt.Fprintf(&b, "    %-18s : %s\n", idKey, strings.Join(ips, ", "))
+		}
 	}
 	return b.String()
 }

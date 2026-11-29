@@ -83,25 +83,51 @@ func MultiLoginSSH() string {
 		logBuf.WriteByte('\n')
 	}
 	dbSess, sshSess := accounts.ParseSSHLoginsFromText(logBuf.String(), liveDB, liveSSH)
-	counts := make(map[string]int)
+	byUser := make(map[string]map[string]map[string]struct{})
 	for _, s := range append(dbSess, sshSess...) {
-		counts[s.Username]++
+		realIP := accounts.ResolveRealIP(s.IP)
+		if realIP == "" {
+			continue
+		}
+		idKey := accounts.IPToIdentityKey(realIP)
+		if byUser[s.Username] == nil {
+			byUser[s.Username] = make(map[string]map[string]struct{})
+		}
+		if byUser[s.Username][idKey] == nil {
+			byUser[s.Username][idKey] = make(map[string]struct{})
+		}
+		byUser[s.Username][idKey][realIP] = struct{}{}
 	}
 
 	var b strings.Builder
 	b.WriteString("SSH MULTI LOGIN CHECK\n")
 	b.WriteString("────────────────────────────────────────────────────\n")
 	var over []string
-	users := make([]string, 0, len(counts))
-	for u := range counts {
+	users := make([]string, 0, len(byUser))
+	for u := range byUser {
 		users = append(users, u)
 	}
 	sort.Strings(users)
 	for _, u := range users {
 		limStr := readTrimmed(filepath.Join("/etc/kyt/limit/ssh/ip", u), "0")
 		lim, _ := strconv.Atoi(limStr)
-		if lim > 0 && counts[u] > lim {
-			over = append(over, fmt.Sprintf("  %-16s  %d / %d sessions", u, counts[u], lim))
+		if lim <= 0 {
+			continue
+		}
+		maxRaw := lim * 3
+		if maxRaw < 4 {
+			maxRaw = 4
+		}
+		rawTotal := 0
+		rawOver := false
+		for _, ipSet := range byUser[u] {
+			rawTotal += len(ipSet)
+			if len(ipSet) > maxRaw {
+				rawOver = true
+			}
+		}
+		if len(byUser[u]) > lim || rawOver {
+			over = append(over, fmt.Sprintf("  %-16s  %d/%d ID (%d IP)", u, len(byUser[u]), lim, rawTotal))
 		}
 	}
 	if len(over) == 0 {

@@ -156,3 +156,16 @@ func TestRandomPasswordRange(t *testing.T) {
 		}
 	}
 }
+
+
+func TestIPToIdentityKey(t *testing.T) {
+	if got := IPToIdentityKey("182.3.164.250"); got != "182.3.160.0/20" {
+		t.Fatalf("expected 182.3.160.0/20, got %q", got)
+	}
+	if got := IPToIdentityKey("182.3.168.144"); got != "182.3.160.0/20" {
+		t.Fatalf("expected 182.3.160.0/20, got %q", got)
+	}
+	if got := IPToIdentityKey("2001:db8:abcd:1234::1"); got != "2001:db8:abcd:1200::/56" {
+		t.Fatalf("expected 2001:db8:abcd:1200::/56, got %q", got)
+	}
+}
