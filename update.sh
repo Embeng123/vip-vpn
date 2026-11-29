@@ -284,6 +284,22 @@ sync_multi_transport_configs() {
     done
     systemctl daemon-reload >/dev/null 2>&1 || true
 
+    # 2c0. Kurangi beban log HAProxy (option tcplog -> option dontlog-normal)
+    if [[ -f /etc/haproxy/haproxy.cfg ]] && grep -qE '^[[:space:]]*option[[:space:]]+tcplog' /etc/haproxy/haproxy.cfg; then
+        cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak.log
+        sed -i -E 's|^([[:space:]]*)option[[:space:]]+tcplog.*|\1option dontlog-normal|' /etc/haproxy/haproxy.cfg
+        if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+            systemctl reload haproxy >/dev/null 2>&1 || systemctl restart haproxy >/dev/null 2>&1
+        else
+            mv -f /etc/haproxy/haproxy.cfg.bak.log /etc/haproxy/haproxy.cfg
+        fi
+    fi
+
+    # 2c0b. Rate-limit scanner brute-force publik pada port 22, 109, 143 (mengecualikan loopback 127.0.0.1)
+    if command -v iptables >/dev/null 2>&1; then
+        iptables -C INPUT ! -i lo -p tcp -m multiport --dports 22,109,143 -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 15 --hashlimit-mode srcip --hashlimit-name ssh_scan -j DROP 2>/dev/null ||         iptables -I INPUT 1 ! -i lo -p tcp -m multiport --dports 22,109,143 -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 15 --hashlimit-mode srcip --hashlimit-name ssh_scan -j DROP 2>/dev/null || true
+    fi
+
     # 2c1. Sinkronkan send-proxy di ws_ssh_backend HAProxy agar ws-rs mendapat IP asli klien SSH-WS
     if [[ -f /etc/haproxy/haproxy.cfg ]] && grep -qE 'server[[:space:]]+ws_ssh_server[[:space:]]+127\.0\.0\.1:10015$' /etc/haproxy/haproxy.cfg; then
         cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak.wspp

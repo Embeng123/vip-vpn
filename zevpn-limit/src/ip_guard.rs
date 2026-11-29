@@ -12,10 +12,13 @@ const SSH_IP_LIMIT_DIR: &str = "/etc/kyt/limit/ssh/ip";
 const WS_PEERS_DIR: &str = "/run/ws-peers";
 const ALERT_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_REJECT_LOG_BYTES: u64 = 1024 * 1024;
+const INITIAL_AUTH_TAIL_BYTES: u64 = 256 * 1024;
 const SSH_REQUIRED_STRIKES: u8 = 2;
 
 pub struct IpGuardState {
     reject_log_offset: u64,
+    auth_log_offset: u64,
+    auth_initialized: bool,
     last_alert: HashMap<String, Instant>,
     pid_cache: HashMap<u32, (String, String)>,
     ssh_strikes: HashMap<String, u8>,
@@ -26,6 +29,8 @@ impl IpGuardState {
         let initial_offset = fs::metadata(XRAY_REJECT_LOG).map(|m| m.len()).unwrap_or(0);
         Self {
             reject_log_offset: initial_offset,
+            auth_log_offset: 0,
+            auth_initialized: false,
             last_alert: HashMap::new(),
             pid_cache: HashMap::new(),
             ssh_strikes: HashMap::new(),
@@ -50,6 +55,60 @@ impl IpGuardState {
         }
         self.last_alert.insert(key.to_string(), now);
         true
+    }
+
+    fn read_auth_log_delta(&mut self) -> String {
+        let path = if Path::new("/var/log/auth.log").exists() {
+            Some("/var/log/auth.log")
+        } else if Path::new("/var/log/secure").exists() {
+            Some("/var/log/secure")
+        } else {
+            None
+        };
+
+        let Some(log_path) = path else {
+            if !self.auth_initialized {
+                self.auth_initialized = true;
+                if let Ok(res) = Command::new("journalctl")
+                    .args(["-u", "dropbear", "--no-pager", "-n", "2000"])
+                    .output()
+                {
+                    if res.status.success() {
+                        return String::from_utf8_lossy(&res.stdout).into_owned();
+                    }
+                }
+            }
+            return String::new();
+        };
+
+        let Ok(meta) = fs::metadata(log_path) else {
+            return String::new();
+        };
+        let len = meta.len();
+
+        if !self.auth_initialized {
+            self.auth_initialized = true;
+            self.auth_log_offset = len.saturating_sub(INITIAL_AUTH_TAIL_BYTES);
+        } else if len < self.auth_log_offset {
+            self.auth_log_offset = 0;
+        }
+
+        if len == self.auth_log_offset {
+            return String::new();
+        }
+
+        let Ok(mut f) = File::open(log_path) else {
+            return String::new();
+        };
+        if f.seek(SeekFrom::Start(self.auth_log_offset)).is_err() {
+            return String::new();
+        }
+        let mut raw = Vec::new();
+        if f.read_to_end(&mut raw).is_err() {
+            return String::new();
+        }
+        self.auth_log_offset = len;
+        String::from_utf8_lossy(&raw).into_owned()
     }
 
     async fn poll_xray_rejections(&mut self, notifier: &TelegramNotifier, dry_run: bool) {
@@ -139,10 +198,9 @@ impl IpGuardState {
 
         self.pid_cache.retain(|pid, _| live_pids.contains_key(pid));
 
-        let has_unmapped = live_pids.keys().any(|pid| !self.pid_cache.contains_key(pid));
-        if has_unmapped {
-            let log_text = read_dropbear_logs();
-            for line in log_text.lines() {
+        let delta = self.read_auth_log_delta();
+        if !delta.is_empty() {
+            for line in delta.lines() {
                 if !line.contains("Password auth succeeded for '") {
                     continue;
                 }
@@ -161,7 +219,6 @@ impl IpGuardState {
             }
         }
 
-        // user -> id_key -> raw_ip -> Vec<(pid, start_ticks)>
         let mut by_user: HashMap<String, HashMap<String, HashMap<String, Vec<(u32, u64)>>>> =
             HashMap::new();
         for (&pid, (user, raw_ip)) in &self.pid_cache {
@@ -370,25 +427,6 @@ fn live_dropbear_pids() -> HashMap<u32, u64> {
         }
     }
     map
-}
-
-fn read_dropbear_logs() -> String {
-    let mut out = String::new();
-    for path in ["/var/log/auth.log", "/var/log/secure"] {
-        if let Ok(s) = fs::read_to_string(path) {
-            out.push_str(&s);
-            out.push('\n');
-        }
-    }
-    if let Ok(res) = Command::new("journalctl")
-        .args(["-u", "dropbear", "--no-pager", "-n", "2000"])
-        .output()
-    {
-        if res.status.success() {
-            out.push_str(&String::from_utf8_lossy(&res.stdout));
-        }
-    }
-    out
 }
 
 fn parse_dropbear_pid(line: &str) -> Option<u32> {

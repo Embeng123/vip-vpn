@@ -1000,6 +1000,7 @@ cat >/etc/rc.local <<EOF
 # rc.local
 # By default this script does nothing.
 iptables -I INPUT -p udp --dport 53 -j ACCEPT
+iptables -C INPUT ! -i lo -p tcp -m multiport --dports 22,109,143 -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 15 --hashlimit-mode srcip --hashlimit-name ssh_scan -j DROP 2>/dev/null || iptables -I INPUT 1 ! -i lo -p tcp -m multiport --dports 22,109,143 -m conntrack --ctstate NEW -m hashlimit --hashlimit-above 10/min --hashlimit-burst 15 --hashlimit-mode srcip --hashlimit-name ssh_scan -j DROP
 systemctl restart netfilter-persistent
 exit 0
 EOF
