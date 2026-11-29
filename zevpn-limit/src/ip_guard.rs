@@ -126,10 +126,11 @@ impl IpGuardState {
             self.use_journald = true;
         }
 
-        if self.use_journald || (!self.journal_seeded && live_count > 1 && self.pid_cache.is_empty() && !out.contains("dropbear[")) {
-            if !out.contains("dropbear[") && live_count > 1 {
-                self.use_journald = true;
-            }
+        if self.use_journald {
+            out.push_str(&self.read_journald_delta());
+        } else if !self.journal_seeded && live_count > 1 {
+            // One-time seed to catch sessions that logged in before auth.log migration.
+            // This does not switch the primary source to journald.
             out.push_str(&self.read_journald_delta());
         }
         out
