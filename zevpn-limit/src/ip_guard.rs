@@ -20,9 +20,6 @@ pub struct IpGuardState {
     reject_log_offset: u64,
     auth_log_offset: u64,
     auth_initialized: bool,
-    use_journald: bool,
-    journal_seeded: bool,
-    blind_cycles: u8,
     last_heartbeat: Instant,
     last_alert: HashMap<String, Instant>,
     pid_cache: HashMap<u32, (String, String)>,
@@ -36,9 +33,6 @@ impl IpGuardState {
             reject_log_offset: initial_offset,
             auth_log_offset: 0,
             auth_initialized: false,
-            use_journald: false,
-            journal_seeded: false,
-            blind_cycles: 0,
             last_heartbeat: Instant::now(),
             last_alert: HashMap::new(),
             pid_cache: HashMap::new(),
@@ -97,47 +91,8 @@ impl IpGuardState {
         Some(String::from_utf8_lossy(&raw).into_owned())
     }
 
-    fn read_journald_delta(&mut self) -> String {
-        let since = if self.journal_seeded {
-            "-2 min"
-        } else {
-            "-12 hours"
-        };
-        let mut args = vec!["-u", "dropbear", "--no-pager", "--since", since];
-        if !self.journal_seeded {
-            // journalctl applies -n from the START of --since, so use -r to read
-            // the newest entries first. This one-time seed covers sessions that
-            // logged in before auth.log migration (including old -EF children).
-            args.push("-r");
-        }
-        if let Ok(res) = Command::new("journalctl").args(&args).output() {
-            if res.status.success() {
-                self.journal_seeded = true;
-                return String::from_utf8_lossy(&res.stdout).into_owned();
-            }
-        }
-        String::new()
-    }
-
-    fn collect_dropbear_log_delta(&mut self, live_count: usize) -> String {
-        let mut out = String::new();
-        if let Some(file_delta) = self.read_auth_file_delta() {
-            if file_delta.contains("dropbear[") {
-                self.use_journald = false;
-            }
-            out.push_str(&file_delta);
-        } else {
-            self.use_journald = true;
-        }
-
-        if self.use_journald {
-            out.push_str(&self.read_journald_delta());
-        } else if !self.journal_seeded && live_count > 1 {
-            // One-time seed to catch sessions that logged in before auth.log migration.
-            // This does not switch the primary source to journald.
-            out.push_str(&self.read_journald_delta());
-        }
-        out
+    fn collect_dropbear_log_delta(&mut self) -> String {
+        self.read_auth_file_delta().unwrap_or_default()
     }
 
     async fn poll_xray_rejections(&mut self, notifier: &TelegramNotifier, dry_run: bool) {
@@ -227,7 +182,7 @@ impl IpGuardState {
 
         self.pid_cache.retain(|pid, _| live_pids.contains_key(pid));
 
-        let delta = self.collect_dropbear_log_delta(live_pids.len());
+        let delta = self.collect_dropbear_log_delta();
         if !delta.is_empty() {
             for line in delta.lines() {
                 if !line.contains("Password auth succeeded for '") {
@@ -246,20 +201,6 @@ impl IpGuardState {
                     self.pid_cache.insert(pid, (user, real_ip));
                 }
             }
-        }
-
-        if live_pids.len() > 1 && self.pid_cache.is_empty() {
-            self.blind_cycles = self.blind_cycles.saturating_add(1);
-            if self.blind_cycles == 2 {
-                eprintln!(
-                    "[WARN] ssh tracking blind: live={} tracked=0; enabling journald fallback",
-                    live_pids.len()
-                );
-                self.use_journald = true;
-                self.journal_seeded = false;
-            }
-        } else {
-            self.blind_cycles = 0;
         }
 
         let mut by_user: HashMap<String, HashMap<String, HashMap<String, Vec<(u32, u64)>>>> =
@@ -383,13 +324,11 @@ impl IpGuardState {
 
         if self.last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
             self.last_heartbeat = Instant::now();
-            let src = if self.use_journald { "journald" } else { "auth.log" };
             eprintln!(
-                "[INFO] ssh heartbeat live={} tracked={} over_limit={} source={}",
+                "[INFO] ssh heartbeat live={} tracked={} over_limit={} source=auth.log",
                 live_pids.len(),
                 self.pid_cache.len(),
                 over_limit_count,
-                src
             );
         }
     }

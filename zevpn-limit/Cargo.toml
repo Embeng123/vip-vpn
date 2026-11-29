@@ -1,6 +1,6 @@
 [package]
 name = "zevpn-limit"
-version = "0.3.7"
+version = "0.3.8"
 edition = "2021"
 description = "Ultra-lightweight Rust daemon replacing Xray bash quota limit services (vmess, vless, trojan, shadowsocks)"
 license = "MIT"
