@@ -64,8 +64,6 @@ fn init_peers_dir() {
     }
 }
 
-/// Parses an optional HAProxy PROXY protocol v1 header at the start of `buf`.
-/// Returns `Some((real_ip, bytes_consumed))` if a complete `PROXY ...\r\n` line is present.
 fn strip_proxy_v1(buf: &[u8]) -> Option<(Option<String>, usize)> {
     if !buf.starts_with(b"PROXY ") {
         return None;
@@ -73,7 +71,6 @@ fn strip_proxy_v1(buf: &[u8]) -> Option<(Option<String>, usize)> {
     let crlf = buf.windows(2).position(|w| w == b"\r\n")?;
     let line = std::str::from_utf8(&buf[..crlf]).ok()?;
     let parts: Vec<&str> = line.split_whitespace().collect();
-    // PROXY TCP4 <src_ip> <dst_ip> <src_port> <dst_port>
     let real_ip = if parts.len() >= 3 && (parts[1] == "TCP4" || parts[1] == "TCP6") {
         Some(parts[2].to_string())
     } else {
@@ -104,7 +101,6 @@ pub fn bind_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
     TcpListener::from_std(std_listener)
 }
 
-/// Runs all configured `listen` rules until `shutdown_rx` signals `true`.
 pub async fn run_server(
     cfg: WsConfig,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -205,7 +201,6 @@ async fn handle_client(
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
 
-    // 1. Read initial bytes (optional HAProxy PROXY v1 line, then HTTP Upgrade or raw TCP payload).
     let mut proxy_real_ip: Option<String> = None;
     let mut proxy_checked = false;
     let (is_http, header_end) = timeout(HANDSHAKE_TIMEOUT, async {
@@ -260,7 +255,6 @@ async fn handle_client(
     .await
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "handshake timeout"))??;
 
-    // 2. Dial target backend (Dropbear SSH / OpenVPN).
     let mut target = timeout(DIAL_TIMEOUT, TcpStream::connect(target_addr))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "target dial timeout"))??;
@@ -284,8 +278,6 @@ async fn handle_client(
             eprintln!("[ws-rs] {effective_ip} upgraded -> {target_addr}");
         }
 
-        // Handle [split] double-header payloads (e.g. BMOVE/CONNECT followed by GET Upgrade)
-        // as well as early-data bytes sent immediately after \r\n\r\n.
         let mut leftover = buf[(header_end + 4)..].to_vec();
         if !parsed.has_upgrade {
             if leftover.is_empty() {
@@ -324,10 +316,8 @@ async fn handle_client(
         target.write_all(&buf).await?;
     }
 
-    // Drop header buffer before entering long-lived relay loop to minimize per-connection RAM.
     drop(buf);
 
-    // 3. Bidirectional TCP relay with idle watchdog.
     relay_with_idle_timeout(&mut client, &mut target, idle_timeout).await
 }
 
@@ -405,7 +395,6 @@ impl AsyncWrite for ActivityStream<'_> {
     }
 }
 
-/// Helper used by tests to build a single-rule server config quickly.
 pub fn single_rule_config(rule: ListenRule) -> WsConfig {
     WsConfig {
         listen: vec![rule],

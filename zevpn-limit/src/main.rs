@@ -166,7 +166,7 @@ async fn async_main(args: Args) {
     // Skip the immediate t=0 flush tick.
     flush_ticker.tick().await;
 
-    let mut ip_ticker = time::interval(Duration::from_secs(10));
+    let mut ip_ticker = time::interval(Duration::from_secs(5));
     ip_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {

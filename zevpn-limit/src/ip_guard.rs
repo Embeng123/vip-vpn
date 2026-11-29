@@ -15,6 +15,7 @@ const MAX_REJECT_LOG_BYTES: u64 = 1024 * 1024;
 pub struct IpGuardState {
     reject_log_offset: u64,
     last_alert: HashMap<String, Instant>,
+    pid_cache: HashMap<u32, (String, String)>,
 }
 
 impl IpGuardState {
@@ -23,6 +24,7 @@ impl IpGuardState {
         Self {
             reject_log_offset: initial_offset,
             last_alert: HashMap::new(),
+            pid_cache: HashMap::new(),
         }
     }
 
@@ -77,11 +79,7 @@ impl IpGuardState {
         }
 
         for line in buf.lines() {
-            let mut proto = "";
-            let mut user = "";
-            let mut ip = "";
-            let mut limit = "";
-            let mut active = "";
+            let (mut proto, mut user, mut ip, mut limit, mut active) = ("", "", "", "", "");
             for tok in line.split_whitespace() {
                 if let Some(v) = tok.strip_prefix("proto=") {
                     proto = v;
@@ -122,41 +120,41 @@ impl IpGuardState {
     async fn enforce_ssh_multi_ip(&mut self, notifier: &TelegramNotifier, dry_run: bool) {
         let live_pids = live_dropbear_pids();
         if live_pids.is_empty() {
+            self.pid_cache.clear();
             return;
         }
 
-        let log_text = read_dropbear_logs();
-        if log_text.is_empty() {
-            return;
+        self.pid_cache.retain(|pid, _| live_pids.contains_key(pid));
+
+        let has_unmapped = live_pids.keys().any(|pid| !self.pid_cache.contains_key(pid));
+        if has_unmapped {
+            let log_text = read_dropbear_logs();
+            for line in log_text.lines() {
+                if !line.contains("Password auth succeeded for '") {
+                    continue;
+                }
+                let Some(pid) = parse_dropbear_pid(line) else {
+                    continue;
+                };
+                if !live_pids.contains_key(&pid) || self.pid_cache.contains_key(&pid) {
+                    continue;
+                }
+                let Some((user, raw_ip)) = parse_dropbear_user_ip(line) else {
+                    continue;
+                };
+                if let Some(real_ip) = resolve_ws_peer_ip(&raw_ip) {
+                    self.pid_cache.insert(pid, (user, real_ip));
+                }
+            }
         }
 
-        // Map pid -> (username, resolved_ip)
-        let mut sessions: HashMap<u32, (String, String)> = HashMap::new();
-        for line in log_text.lines() {
-            if !line.contains("Password auth succeeded for '") {
-                continue;
-            }
-            let Some(pid) = parse_dropbear_pid(line) else {
-                continue;
-            };
-            if !live_pids.contains_key(&pid) {
-                continue;
-            }
-            let Some((user, raw_ip)) = parse_dropbear_user_ip(line) else {
-                continue;
-            };
-            let real_ip = resolve_ws_peer_ip(&raw_ip);
-            sessions.insert(pid, (user, real_ip));
-        }
-
-        // Group by username -> ip -> Vec<(pid, start_ticks)>
         let mut by_user: HashMap<String, HashMap<String, Vec<(u32, u64)>>> = HashMap::new();
-        for (pid, (user, ip)) in sessions {
+        for (&pid, (user, ip)) in &self.pid_cache {
             let start = *live_pids.get(&pid).unwrap_or(&0);
             by_user
-                .entry(user)
+                .entry(user.clone())
                 .or_default()
-                .entry(ip)
+                .entry(ip.clone())
                 .or_default()
                 .push((pid, start));
         }
@@ -167,7 +165,6 @@ impl IpGuardState {
                 continue;
             }
 
-            // Sort distinct IPs by their earliest session start time (keep oldest `limit` IPs).
             let mut ip_entries: Vec<(String, u64, Vec<u32>)> = ip_map
                 .into_iter()
                 .map(|(ip, pids)| {
@@ -195,6 +192,7 @@ impl IpGuardState {
             if !dry_run {
                 for pid in &kill_pids {
                     let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+                    self.pid_cache.remove(pid);
                 }
                 let alert_key = format!("ssh:{user}");
                 if self.should_alert(&alert_key) {
@@ -222,30 +220,39 @@ fn read_ssh_ip_limit(user: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn resolve_ws_peer_ip(raw_ip: &str) -> String {
-    let s = raw_ip.trim();
-    let port = s
-        .strip_prefix("127.0.0.1:")
-        .or_else(|| s.strip_prefix("[::1]:"));
-    if let Some(p) = port {
-        let peer_file = Path::new(WS_PEERS_DIR).join(p);
-        if let Ok(real) = fs::read_to_string(peer_file) {
-            let trimmed = real.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
-            }
-        }
-    }
-    // Strip :port from direct IPs if present
-    if let Some((ip, _)) = s.rsplit_once(':') {
-        if !ip.contains(':') || (ip.starts_with('[') && ip.ends_with(']')) {
-            return ip.trim_matches(&['[', ']'][..]).to_string();
-        }
-    }
-    s.to_string()
+fn is_loopback(ip: &str) -> bool {
+    ip == "127.0.0.1" || ip == "::1" || ip.starts_with("127.")
 }
 
-/// Returns live `dropbear` child PIDs mapped to their process start_time ticks from `/proc/<pid>/stat`.
+fn resolve_ws_peer_ip(raw_ip: &str) -> Option<String> {
+    let s = raw_ip.trim();
+    if let Some(port) = s
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| s.strip_prefix("[::1]:"))
+    {
+        let peer_file = Path::new(WS_PEERS_DIR).join(port);
+        let real = fs::read_to_string(peer_file).ok()?;
+        let trimmed = real.trim();
+        if trimmed.is_empty() || is_loopback(trimmed) {
+            return None;
+        }
+        return Some(trimmed.to_string());
+    }
+    let ip = if let Some((host, _)) = s.rsplit_once(':') {
+        if !host.contains(':') || (host.starts_with('[') && host.ends_with(']')) {
+            host.trim_matches(&['[', ']'][..])
+        } else {
+            s
+        }
+    } else {
+        s
+    };
+    if ip.is_empty() || is_loopback(ip) {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
 fn live_dropbear_pids() -> HashMap<u32, u64> {
     let mut map = HashMap::new();
     let Ok(entries) = fs::read_dir("/proc") else {
@@ -260,19 +267,16 @@ fn live_dropbear_pids() -> HashMap<u32, u64> {
         let Ok(pid) = name_str.parse::<u32>() else {
             continue;
         };
-        let comm_path = entry.path().join("comm");
-        let Ok(comm) = fs::read_to_string(comm_path) else {
+        let Ok(comm) = fs::read_to_string(entry.path().join("comm")) else {
             continue;
         };
         if comm.trim() != "dropbear" {
             continue;
         }
-        let stat_path = entry.path().join("stat");
-        let start_ticks = fs::read_to_string(stat_path)
+        let start_ticks = fs::read_to_string(entry.path().join("stat"))
             .ok()
             .and_then(|s| {
                 let after = s.rsplit_once(')')?.1;
-                // Field 22 in /proc/pid/stat is starttime -> index 19 after ") "
                 after.split_whitespace().nth(19)?.parse::<u64>().ok()
             })
             .unwrap_or(0);
@@ -310,12 +314,15 @@ fn parse_dropbear_pid(line: &str) -> Option<u32> {
 }
 
 fn parse_dropbear_user_ip(line: &str) -> Option<(String, String)> {
-    let u_start = line.find("Password auth succeeded for '")? + "Password auth succeeded for '".len();
+    let u_start =
+        line.find("Password auth succeeded for '")? + "Password auth succeeded for '".len();
     let u_rest = &line[u_start..];
     let u_end = u_rest.find('\'')?;
     let user = u_rest[..u_end].to_string();
 
     let from_idx = u_rest[u_end..].find(" from ")?;
-    let ip_part = u_rest[u_end + from_idx + " from ".len()..].split_whitespace().next()?;
+    let ip_part = u_rest[u_end + from_idx + " from ".len()..]
+        .split_whitespace()
+        .next()?;
     Some((user, ip_part.to_string()))
 }
