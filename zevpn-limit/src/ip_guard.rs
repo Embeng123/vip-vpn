@@ -103,10 +103,12 @@ impl IpGuardState {
         } else {
             "-12 hours"
         };
-        if let Ok(res) = Command::new("journalctl")
-            .args(["-u", "dropbear", "--no-pager", "--since", since])
-            .output()
-        {
+        let mut args = vec!["-u", "dropbear", "--no-pager", "--since", since];
+        if !self.journal_seeded {
+            // Bound the one-time seed so a large journal cannot stall the daemon.
+            args.extend(["-n", "3000"]);
+        }
+        if let Ok(res) = Command::new("journalctl").args(&args).output() {
             if res.status.success() {
                 self.journal_seeded = true;
                 return String::from_utf8_lossy(&res.stdout).into_owned();
