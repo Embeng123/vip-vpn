@@ -57,6 +57,7 @@ const (
 	formChangeIPLimit
 	formChangeQuotaGB
 	formChangeDomain
+	formSetSlowDNSNS
 	formBotNotif
 	formLimitSpeed
 	formAutoBackup
@@ -396,7 +397,12 @@ func (m *Model) itemsForCurrentView() []menuItem {
 		}
 	case viewSlowDNS:
 		return []menuItem{
-			{Key: "1", Label: "Restart SlowDNS", Run: runServiceAction("slowdns", "restart")},
+			{Key: "1", Label: "Set Nameserver", Run: openSysForm(formSetSlowDNSNS, "SET SLOWDNS NAMESERVER", []formField{
+				{Label: "Nameserver   ", Value: "", Placeholder: "ns.domain.com"},
+			}, viewSlowDNS)},
+			{Key: "2", Label: "Start SlowDNS", Run: runSlowDNSToggle(true)},
+			{Key: "3", Label: "Stop SlowDNS", Run: confirmAction("STOP SLOWDNS", "Stop and disable SlowDNS service?", viewSlowDNS, runSlowDNSToggle(false))},
+			{Key: "4", Label: "Restart SlowDNS", Run: runServiceAction("slowdns", "restart")},
 			{Key: "0", Label: "Back", Run: goView(viewDashboard)},
 		}
 	}
@@ -590,7 +596,15 @@ func runListMembers() func(m *Model) tea.Cmd {
 			exps[a.Username] = a.Expired
 		}
 		body := accounts.ListMembers(m.proto, names, exps)
-		return showInTerminal(strings.ToUpper(string(m.proto))+" MEMBERS", body)
+		m.rTitle = strings.ToUpper(string(m.proto)) + " MEMBERS"
+		m.rIsXray = false
+		m.rXrayLogins = nil
+		m.rLines = strings.Split(strings.TrimRight(body, "\n"), "\n")
+		m.rOffset = 0
+		m.rBack = viewProtoMenu
+		m.rRefresh = runListMembers()
+		m.view = viewReport
+		return nil
 	}
 }
 
@@ -628,9 +642,10 @@ func runTUIReport(title string, fn func() string, back viewID) func(m *Model) te
 func runReport(title string, fn func() string, back viewID) func(m *Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
 		label := "Running " + strings.ToLower(title) + "..."
+		m.rRefresh = nil
 		return m.startAsync(label, back, func() opResultMsg {
 			body := fn()
-			return opResultMsg{title: title, body: body}
+			return opResultMsg{title: title, body: body, inTUI: true}
 		})
 	}
 }
@@ -668,6 +683,23 @@ func runServiceAction(service, action string) func(m *Model) tea.Cmd {
 				return opResultMsg{notice: fmt.Sprintf("Failed to %s %s", action, service), isErr: true}
 			}
 			return opResultMsg{notice: fmt.Sprintf("Service %s %sed", service, action)}
+		})
+	}
+}
+
+func runSlowDNSToggle(enable bool) func(m *Model) tea.Cmd {
+	return func(m *Model) tea.Cmd {
+		label := "Stopping SlowDNS..."
+		okMsg := "SlowDNS stopped and disabled"
+		if enable {
+			label = "Starting SlowDNS..."
+			okMsg = "SlowDNS started and enabled"
+		}
+		return m.startAsync(label, viewSlowDNS, func() opResultMsg {
+			if err := sysops.ToggleSlowDNS(enable); err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: okMsg}
 		})
 	}
 }
@@ -1265,7 +1297,7 @@ func (m *Model) validateFormField(idx int) error {
 	case formChangeQuotaGB:
 		_, err := parseRequiredInt(v, "Quota GB", 0)
 		return err
-	case formChangeDomain:
+	case formChangeDomain, formSetSlowDNSNS:
 		if v == "" || strings.Contains(v, " ") || !strings.Contains(v, ".") {
 			return fmt.Errorf("enter a valid domain name")
 		}
@@ -1274,9 +1306,11 @@ func (m *Model) validateFormField(idx int) error {
 			return fmt.Errorf("field cannot be empty or contain spaces")
 		}
 	case formLimitSpeed:
+		m.rRefresh = nil
 		_, err := parseRequiredInt(v, "Speed Mbps", 0)
 		return err
 	case formAutoBackup:
+		m.rRefresh = nil
 		switch idx {
 		case 0, 1:
 			if v == "" || strings.Contains(v, " ") {
@@ -1289,6 +1323,7 @@ func (m *Model) validateFormField(idx int) error {
 			}
 		}
 	case formRestoreBackup:
+		m.rRefresh = nil
 		if v == "" {
 			return fmt.Errorf("archive path is required")
 		}
@@ -1425,6 +1460,15 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 			return opResultMsg{notice: "Domain updated to " + dom}
 		})
 
+	case formSetSlowDNSNS:
+		ns := strings.ToLower(strings.TrimSpace(m.fFields[0].Value))
+		return m, m.startAsync("Updating SlowDNS NS to "+ns+"...", viewSlowDNS, func() opResultMsg {
+			if err := sysops.SetSlowDNSNameserver(ns); err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: "Nameserver updated to " + ns}
+		})
+
 	case formBotNotif:
 		if err := sysops.ConfigureBotNotif(m.fFields[0].Value, m.fFields[1].Value); err != nil {
 			return m, m.setNotice(errStyle.Render(err.Error()))
@@ -1437,7 +1481,7 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 		down, _ := strconv.Atoi(m.fFields[0].Value)
 		up, _ := strconv.Atoi(m.fFields[1].Value)
 		return m, m.startAsync("Applying speed limit...", viewSystem, func() opResultMsg {
-			return opResultMsg{title: "LIMIT SPEED", body: sysops.SetLimitSpeed(down, up)}
+			return opResultMsg{title: "LIMIT SPEED", body: sysops.SetLimitSpeed(down, up), inTUI: true}
 		})
 
 	case formAutoBackup:
@@ -1448,13 +1492,13 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 			hour = 2
 		}
 		return m, m.startAsync("Configuring Telegram backup...", viewBackup, func() opResultMsg {
-			return opResultMsg{title: "AUTO BACKUP", body: sysops.SetupTelegramAutoBackup(tok, cid, hour)}
+			return opResultMsg{title: "AUTO BACKUP", body: sysops.SetupTelegramAutoBackup(tok, cid, hour), inTUI: true}
 		})
 
 	case formRestoreBackup:
 		path := m.fFields[0].Value
 		return m, m.startAsync("Restoring backup archive...", viewBackup, func() opResultMsg {
-			return opResultMsg{title: "RESTORE", body: sysops.RestoreData(path)}
+			return opResultMsg{title: "RESTORE", body: sysops.RestoreData(path), inTUI: true}
 		})
 	}
 	return m, nil
@@ -1723,8 +1767,10 @@ func (m *Model) View() string {
 				dLabel = "d Compact"
 			}
 			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  ↑/↓ Scroll  •  %s  •  r Refresh  •  Esc Back", startNum, end, total, dLabel)) + "\n")
-		} else {
+		} else if m.rRefresh != nil {
 			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  ↑/↓ Scroll  •  r Refresh  •  Esc Back", startNum, end, total)) + "\n")
+		} else {
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  ↑/↓ Scroll  •  Esc Back", startNum, end, total)) + "\n")
 		}
 		return b.String()
 	}
@@ -1825,6 +1871,14 @@ func (m *Model) View() string {
 	if m.view == viewSlowDNS {
 		b.WriteString("\n  " + titleStyle.Render("SLOWDNS") + "\n")
 		b.WriteString(m.thinLine() + "\n")
+		sdnsState := errStyle.Render("OFF")
+		for _, sv := range m.snap.Services {
+			if sv.Name == "slowdns" && sv.Active {
+				sdnsState = okStyle.Render("ON")
+				break
+			}
+		}
+		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Status     "), sdnsState))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Domain     "), accStyle.Render(m.snap.Domain)))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Nameserver "), accStyle.Render(m.snap.SlowDNSNS)))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Public Key "), warnStyle.Render(m.snap.SlowDNSPub)))

@@ -470,3 +470,51 @@ func RunSpeedtest() string {
 	}
 	return "speedtest-cli is not installed."
 }
+
+
+func SetSlowDNSNameserver(ns string) error {
+	ns = strings.ToLower(strings.TrimSpace(ns))
+	if ns == "" || strings.Contains(ns, " ") || !strings.Contains(ns, ".") {
+		return fmt.Errorf("invalid nameserver domain")
+	}
+	if err := os.MkdirAll("/etc/xray", 0755); err != nil {
+		return err
+	}
+	if err := os.WriteFile("/etc/xray/dns", []byte(ns+"\n"), 0644); err != nil {
+		return err
+	}
+	envPath := "/root/slowdns/slowdns.env"
+	if b, err := os.ReadFile(envPath); err == nil {
+		lines := strings.Split(string(b), "\n")
+		found := false
+		for i, ln := range lines {
+			if strings.HasPrefix(strings.TrimSpace(ln), "SLOWDNS_DOMAIN=") {
+				lines[i] = fmt.Sprintf(`SLOWDNS_DOMAIN="%s"`, ns)
+				found = true
+			}
+		}
+		if !found {
+			lines = append(lines, fmt.Sprintf(`SLOWDNS_DOMAIN="%s"`, ns))
+		}
+		if err := os.WriteFile(envPath, []byte(strings.Join(lines, "\n")), 0644); err != nil {
+			return err
+		}
+	}
+	if exec.Command("systemctl", "is-active", "--quiet", "slowdns").Run() == nil {
+		if out, err := exec.Command("systemctl", "restart", "slowdns").CombinedOutput(); err != nil {
+			return fmt.Errorf("restart slowdns failed: %s", strings.TrimSpace(string(out)))
+		}
+	}
+	return nil
+}
+
+func ToggleSlowDNS(enable bool) error {
+	action := "disable"
+	if enable {
+		action = "enable"
+	}
+	if out, err := exec.Command("systemctl", action, "--now", "slowdns").CombinedOutput(); err != nil {
+		return fmt.Errorf("%s slowdns failed: %s", action, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
