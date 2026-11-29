@@ -14,7 +14,7 @@ import (
 	"github.com/azziz1601/vip/vip-menu/internal/tui"
 )
 
-const version = "1.8.0"
+const version = "1.9.0"
 
 func main() {
 	if len(os.Args) > 1 {

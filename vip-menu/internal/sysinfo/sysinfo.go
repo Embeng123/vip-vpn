@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -48,6 +49,9 @@ type Snapshot struct {
 	MemTotalMB  uint64
 	MemPercent  int
 	SwapTotalMB uint64
+	DiskUsedGB  float64
+	DiskTotalGB float64
+	DiskPercent int
 	SlowDNSNS   string
 	SlowDNSPub  string
 	BW          Bandwidth
@@ -74,6 +78,7 @@ func Collect() Snapshot {
 	}
 
 	s.MemUsedMB, s.MemTotalMB, s.MemPercent, s.SwapTotalMB = readMemInfo("/proc/meminfo")
+	s.DiskUsedGB, s.DiskTotalGB, s.DiskPercent = readDiskInfo("/")
 
 	svcDefs := []struct{ name, label string }{
 		{"xray", "XRAY"},
@@ -365,4 +370,24 @@ func parseMarkerLine(line, proto string) (Account, bool) {
 		Expired:  exp,
 		Protocol: proto,
 	}, true
+}
+
+
+func readDiskInfo(path string) (float64, float64, int) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil || st.Blocks == 0 {
+		return 0, 0, 0
+	}
+	bsize := uint64(st.Bsize)
+	total := st.Blocks * bsize
+	avail := st.Bavail * bsize
+	used := uint64(0)
+	if total > avail {
+		used = total - avail
+	}
+	const gb = 1024.0 * 1024.0 * 1024.0
+	totalGB := float64(total) / gb
+	usedGB := float64(used) / gb
+	pct := int((used * 100) / total)
+	return usedGB, totalGB, pct
 }

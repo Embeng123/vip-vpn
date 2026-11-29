@@ -29,6 +29,8 @@ const (
 	viewAutokill
 	viewForm
 	viewPickUser
+	viewConfirm
+	viewLoading
 )
 
 type pickAction int
@@ -75,10 +77,14 @@ type menuItem struct {
 
 type execFinishedMsg struct{ err error }
 type clearNoticeMsg struct{ seq int }
-type serviceActionMsg struct {
-	service string
-	action  string
-	err     error
+type loadTickMsg struct{ seq int }
+type opResultMsg struct {
+	seq    int
+	title  string
+	body   string
+	notice string
+	isErr  bool
+	back   viewID
 }
 
 type Model struct {
@@ -103,6 +109,15 @@ type Model struct {
 	pUsers  []sysinfo.Account
 	pOffset int
 	pQuery  string
+
+	cTitle  string
+	cPrompt string
+	cBack   viewID
+	cRun    func(m *Model) tea.Cmd
+
+	loadLabel string
+	loadFrame int
+	loadSeq   int
 }
 
 var (
@@ -146,8 +161,61 @@ var (
 			Background(colorSubLine)
 )
 
-func mainLine() string { return ruleStyle.Render(strings.Repeat("─", panelWidth)) }
-func thinLine() string { return subRuleStyle.Render(strings.Repeat("─", panelWidth)) }
+func (m *Model) panelW() int {
+	if m.width <= 0 {
+		return panelWidth
+	}
+	w := m.width - 2
+	if w < 44 {
+		return 44
+	}
+	if w > 56 {
+		return 56
+	}
+	return w
+}
+
+func (m *Model) mainLine() string { return ruleStyle.Render(strings.Repeat("─", m.panelW())) }
+func (m *Model) thinLine() string { return subRuleStyle.Render(strings.Repeat("─", m.panelW())) }
+
+func renderMiniBar(pct, width int) string {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	filled := (pct * width) / 100
+	if filled == 0 && pct > 0 {
+		filled = 1
+	}
+	fillStyle := accStyle
+	if pct >= 90 {
+		fillStyle = errStyle
+	} else if pct >= 75 {
+		fillStyle = warnStyle
+	}
+	return fillStyle.Render(strings.Repeat("█", filled)) +
+		mutedStyle.Render(strings.Repeat("░", width-filled)) +
+		mutedStyle.Render(fmt.Sprintf(" %d%%", pct))
+}
+
+func renderLoadingBar(frame, trackW int) string {
+	barW := 8
+	if trackW < 16 {
+		trackW = 16
+	}
+	maxPos := trackW - barW
+	cycle := maxPos * 2
+	pos := frame % cycle
+	if pos > maxPos {
+		pos = cycle - pos
+	}
+	left := strings.Repeat("░", pos)
+	mid := strings.Repeat("█", barW)
+	right := strings.Repeat("░", maxPos-pos)
+	return mutedStyle.Render(left) + accStyle.Render(mid) + mutedStyle.Render(right)
+}
 
 func NewModel(version string) *Model {
 	return &Model{
@@ -198,7 +266,7 @@ func (m *Model) itemsForCurrentView() []menuItem {
 				{Key: "4", Label: "Active Logins", Run: runCheckLogins()},
 				{Key: "5", Label: "Member List", Run: runListMembers()},
 				{Key: "6", Label: "Delete Account", Run: openPicker(pickDelete)},
-				{Key: "7", Label: "Clean Expired", Run: runReport("EXPIRED SSH ACCOUNTS", accounts.CleanExpiredSSH, viewProtoMenu)},
+				{Key: "7", Label: "Clean Expired", Run: confirmAction("CLEAN EXPIRED SSH", "Remove all expired SSH accounts?", viewProtoMenu, runReport("EXPIRED SSH ACCOUNTS", accounts.CleanExpiredSSH, viewProtoMenu))},
 				{Key: "8", Label: "Edit IP Limit", Run: openPicker(pickChangeIP)},
 				{Key: "9", Label: "Lock Account", Run: openPicker(pickLock)},
 				{Key: "a", Label: "Unlock Account", Run: openPicker(pickUnlock)},
@@ -224,13 +292,13 @@ func (m *Model) itemsForCurrentView() []menuItem {
 		}
 	case viewSystem:
 		return []menuItem{
-			{Key: "1", Label: "Clean Expired Accounts", Run: runReport("CLEAN EXPIRED", accounts.CleanAllExpired, viewSystem)},
-			{Key: "2", Label: "Clear Cache & Logs", Run: runReport("CLEAR CACHE & LOGS", accounts.ClearCacheAndLogs, viewSystem)},
+			{Key: "1", Label: "Clean Expired Accounts", Run: confirmAction("CLEAN EXPIRED", "Remove all expired SSH and Xray accounts?", viewSystem, runReport("CLEAN EXPIRED", accounts.CleanAllExpired, viewSystem))},
+			{Key: "2", Label: "Clear Cache & Logs", Run: confirmAction("CLEAR CACHE & LOGS", "Clear system cache and truncate service logs?", viewSystem, runReport("CLEAR CACHE & LOGS", accounts.ClearCacheAndLogs, viewSystem))},
 			{Key: "3", Label: "Bandwidth Monitor", Run: runReport("BANDWIDTH", sysops.BandwidthReport, viewSystem)},
 			{Key: "4", Label: "Speedtest", Run: runReport("SPEEDTEST", sysops.RunSpeedtest, viewSystem)},
 			{Key: "5", Label: "Limit Speed", Run: openSysForm(formLimitSpeed, "LIMIT SPEED", []formField{
-				{Label: "Download Mbps", Value: "0", Numeric: true},
-				{Label: "Upload Mbps  ", Value: "0", Numeric: true},
+				{Label: "Download Mbps", Value: "", Placeholder: "0", Numeric: true},
+				{Label: "Upload Mbps  ", Value: "", Placeholder: "0", Numeric: true},
 			}, viewSystem)},
 			{Key: "6", Label: "Change Domain", Run: openSysForm(formChangeDomain, "CHANGE DOMAIN", []formField{
 				{Label: "New Domain   ", Value: ""},
@@ -264,7 +332,7 @@ func (m *Model) itemsForCurrentView() []menuItem {
 		return []menuItem{
 			{Key: "1", Label: "Backup to Telegram", Run: runReport("TELEGRAM BACKUP", sysops.BackupData, viewBackup)},
 			{Key: "2", Label: "Auto Backup Setup", Run: openAutoBackupForm()},
-			{Key: "3", Label: "Disable Auto Backup", Run: runReport("AUTO BACKUP", func() string { return sysops.ToggleAutoBackup(false) }, viewBackup)},
+			{Key: "3", Label: "Disable Auto Backup", Run: confirmAction("DISABLE AUTO BACKUP", "Stop daily Telegram auto backup?", viewBackup, runReport("AUTO BACKUP", func() string { return sysops.ToggleAutoBackup(false) }, viewBackup))},
 			{Key: "4", Label: "Restore Data", Run: openSysForm(formRestoreBackup, "RESTORE BACKUP", []formField{
 				{Label: "Archive Path ", Value: "/tmp/"},
 			}, viewBackup)},
@@ -316,6 +384,37 @@ func (m *Model) setNotice(text string) tea.Cmd {
 	return tea.Tick(3*time.Second, func(time.Time) tea.Msg {
 		return clearNoticeMsg{seq: seq}
 	})
+}
+
+func (m *Model) startAsync(label string, back viewID, fn func() opResultMsg) tea.Cmd {
+	m.view = viewLoading
+	m.loadLabel = label
+	m.loadFrame = 0
+	m.loadSeq++
+	m.notice = ""
+	seq := m.loadSeq
+	tickCmd := tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg {
+		return loadTickMsg{seq: seq}
+	})
+	workCmd := func() tea.Msg {
+		res := fn()
+		res.seq = seq
+		res.back = back
+		return res
+	}
+	return tea.Batch(tickCmd, workCmd)
+}
+
+func confirmAction(title, prompt string, back viewID, onConfirm func(m *Model) tea.Cmd) func(m *Model) tea.Cmd {
+	return func(m *Model) tea.Cmd {
+		m.view = viewConfirm
+		m.cTitle = title
+		m.cPrompt = prompt
+		m.cBack = back
+		m.cRun = onConfirm
+		m.notice = ""
+		return nil
+	}
 }
 
 func goView(v viewID) func(m *Model) tea.Cmd {
@@ -453,28 +552,32 @@ func runListMembers() func(m *Model) tea.Cmd {
 
 func runCheckLogins() func(m *Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
-		m.snap = sysinfo.Collect()
-		var body string
-		if m.proto == accounts.ProtoSSH {
-			body = accounts.CheckSSHLogins()
-		} else {
-			accs := m.currentAccounts()
-			names := make([]string, 0, len(accs))
-			for _, a := range accs {
-				names = append(names, a.Username)
+		proto := m.proto
+		accs := m.currentAccounts()
+		title := strings.ToUpper(string(proto)) + " ACTIVE LOGINS"
+		return m.startAsync("Checking active logins...", viewProtoMenu, func() opResultMsg {
+			var body string
+			if proto == accounts.ProtoSSH {
+				body = accounts.CheckSSHLogins()
+			} else {
+				names := make([]string, 0, len(accs))
+				for _, a := range accs {
+					names = append(names, a.Username)
+				}
+				body = accounts.CheckXrayLoginsFromLog(accounts.XrayAccessLog, names, proto)
 			}
-			body = accounts.CheckXrayLoginsFromLog(accounts.XrayAccessLog, names, m.proto)
-		}
-		return showInTerminal(strings.ToUpper(string(m.proto))+" ACTIVE LOGINS", body)
+			return opResultMsg{title: title, body: body}
+		})
 	}
 }
 
 func runReport(title string, fn func() string, back viewID) func(m *Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
-		body := fn()
-		m.snap = sysinfo.Collect()
-		m.view = back
-		return showInTerminal(title, body)
+		label := "Running " + strings.ToLower(title) + "..."
+		return m.startAsync(label, back, func() opResultMsg {
+			body := fn()
+			return opResultMsg{title: title, body: body}
+		})
 	}
 }
 
@@ -503,10 +606,14 @@ read -r _ || true`
 
 func runServiceAction(service, action string) func(m *Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
-		return func() tea.Msg {
-			err := exec.Command("systemctl", action, service).Run()
-			return serviceActionMsg{service: service, action: action, err: err}
-		}
+		back := m.view
+		verb := strings.ToUpper(action[:1]) + action[1:] + "ing"
+		return m.startAsync(fmt.Sprintf("%s %s...", verb, service), back, func() opResultMsg {
+			if err := exec.Command("systemctl", action, service).Run(); err != nil {
+				return opResultMsg{notice: fmt.Sprintf("Failed to %s %s", action, service), isErr: true}
+			}
+			return opResultMsg{notice: fmt.Sprintf("Service %s %sed", service, action)}
+		})
 	}
 }
 
@@ -566,7 +673,7 @@ func showInTerminal(title, body string) tea.Cmd {
 }
 
 func (m *Model) pickerVisibleRows() int {
-	rows := m.height - 11
+	rows := m.height - 13
 	if m.height <= 0 {
 		rows = 15
 	}
@@ -644,14 +751,41 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = ""
 		return m, nil
 
-	case serviceActionMsg:
-		m.snap = sysinfo.Collect()
-		if msg.err != nil {
-			return m, m.setNotice(errStyle.Render(fmt.Sprintf("Failed to %s %s", msg.action, msg.service)))
+	case loadTickMsg:
+		if m.view == viewLoading && msg.seq == m.loadSeq {
+			m.loadFrame++
+			seq := m.loadSeq
+			return m, tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg {
+				return loadTickMsg{seq: seq}
+			})
 		}
-		return m, m.setNotice(okStyle.Render(fmt.Sprintf("Service %s %sed", msg.service, msg.action)))
+		return m, nil
+
+	case opResultMsg:
+		if msg.seq != m.loadSeq {
+			return m, nil
+		}
+		m.snap = sysinfo.Collect()
+		m.view = msg.back
+		m.cursor = 0
+		if msg.body != "" {
+			return m, showInTerminal(msg.title, msg.body)
+		}
+		if msg.notice != "" {
+			if msg.isErr {
+				return m, m.setNotice(errStyle.Render(msg.notice))
+			}
+			return m, m.setNotice(okStyle.Render(msg.notice))
+		}
+		return m, nil
 
 	case tea.KeyMsg:
+		if m.view == viewLoading {
+			return m, nil
+		}
+		if m.view == viewConfirm {
+			return m.updateConfirm(msg)
+		}
 		if m.view == viewForm {
 			return m.updateForm(msg)
 		}
@@ -721,6 +855,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "y", "Y":
+		if m.cRun != nil {
+			fn := m.cRun
+			m.cRun = nil
+			return m, fn(m)
+		}
+		m.view = m.cBack
+		return m, nil
+	case "n", "N", "esc", "ctrl+c":
+		m.view = m.cBack
+		m.cRun = nil
+		return m, nil
+	}
+	return m, nil
+}
+
 func (m *Model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "ctrl+c":
@@ -770,34 +922,43 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 	case formCreateSSH:
 		user := strings.TrimSpace(m.fFields[0].Value)
 		pass := strings.TrimSpace(m.fFields[1].Value)
-		ipLim, _ := strconv.Atoi(m.fFields[2].Value)
-		days, _ := strconv.Atoi(m.fFields[3].Value)
-		detail, err := accounts.CreateSSHAccount(accounts.SSHCreateParams{
-			Username: user, Password: pass, Days: days, IPLimit: ipLim,
-		})
-		if err != nil {
+		if err := accounts.ValidateUsername(user); err != nil {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, showInTerminal("SSH ACCOUNT CREATED", detail)
+		if pass == "" {
+			return m, m.setNotice(errStyle.Render("password is required"))
+		}
+		ipLim, _ := strconv.Atoi(m.fFields[2].Value)
+		days, _ := strconv.Atoi(m.fFields[3].Value)
+		return m, m.startAsync("Creating SSH account "+user+"...", viewProtoMenu, func() opResultMsg {
+			detail, err := accounts.CreateSSHAccount(accounts.SSHCreateParams{
+				Username: user, Password: pass, Days: days, IPLimit: ipLim,
+			})
+			if err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{title: "SSH ACCOUNT CREATED", body: detail}
+		})
 
 	case formCreateXray:
 		user := strings.TrimSpace(m.fFields[0].Value)
+		if err := accounts.ValidateUsername(user); err != nil {
+			return m, m.setNotice(errStyle.Render(err.Error()))
+		}
 		ipLim, _ := strconv.Atoi(m.fFields[1].Value)
 		quotaGB, _ := strconv.Atoi(m.fFields[2].Value)
 		days, _ := strconv.Atoi(m.fFields[3].Value)
-		detail, err := accounts.CreateXrayAccount(accounts.XrayCreateParams{
-			Proto: m.proto, Username: user, Days: days, QuotaGB: quotaGB, IPLimit: ipLim,
+		proto := m.proto
+		pUpper := strings.ToUpper(string(proto))
+		return m, m.startAsync(fmt.Sprintf("Creating %s account %s...", pUpper, user), viewProtoMenu, func() opResultMsg {
+			detail, err := accounts.CreateXrayAccount(accounts.XrayCreateParams{
+				Proto: proto, Username: user, Days: days, QuotaGB: quotaGB, IPLimit: ipLim,
+			})
+			if err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{title: pUpper + " ACCOUNT CREATED", body: detail}
 		})
-		if err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, showInTerminal(strings.ToUpper(string(m.proto))+" ACCOUNT CREATED", detail)
 
 	case formTrialSSH:
 		dur, durLabel, err := accounts.ParseTrialDuration(m.fFields[0].Value)
@@ -808,14 +969,13 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 		if ipLim <= 0 {
 			ipLim = 2
 		}
-		detail, err := accounts.CreateSSHTrialAccount(dur, durLabel, ipLim)
-		if err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, showInTerminal("SSH TRIAL ACCOUNT", detail)
+		return m, m.startAsync("Creating SSH trial ("+durLabel+")...", viewProtoMenu, func() opResultMsg {
+			detail, err := accounts.CreateSSHTrialAccount(dur, durLabel, ipLim)
+			if err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{title: "SSH TRIAL ACCOUNT", body: detail}
+		})
 
 	case formTrialXray:
 		dur, durLabel, err := accounts.ParseTrialDuration(m.fFields[0].Value)
@@ -827,61 +987,70 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 			ipLim = 2
 		}
 		quotaGB, _ := strconv.Atoi(strings.TrimSpace(m.fFields[2].Value))
-		detail, err := accounts.CreateXrayTrialAccount(m.proto, dur, durLabel, ipLim, quotaGB)
-		if err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, showInTerminal(strings.ToUpper(string(m.proto))+" TRIAL ACCOUNT", detail)
+		proto := m.proto
+		pUpper := strings.ToUpper(string(proto))
+		return m, m.startAsync(fmt.Sprintf("Creating %s trial (%s)...", pUpper, durLabel), viewProtoMenu, func() opResultMsg {
+			detail, err := accounts.CreateXrayTrialAccount(proto, dur, durLabel, ipLim, quotaGB)
+			if err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{title: pUpper + " TRIAL ACCOUNT", body: detail}
+		})
 
 	case formRenewAccount:
 		days, _ := strconv.Atoi(m.fFields[0].Value)
-		var newExp string
-		var err error
-		if m.proto == accounts.ProtoSSH {
-			newExp, err = accounts.RenewSSHAccount(m.fTargetUsr, days)
-		} else {
-			newExp, err = accounts.RenewXrayAccount(m.proto, m.fTargetUsr, days)
+		if days <= 0 {
+			return m, m.setNotice(errStyle.Render("days must be greater than 0"))
 		}
-		if err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, m.setNotice(okStyle.Render(fmt.Sprintf("Renewed %s until %s", m.fTargetUsr, newExp)))
+		proto := m.proto
+		target := m.fTargetUsr
+		return m, m.startAsync("Renewing "+target+"...", viewProtoMenu, func() opResultMsg {
+			var newExp string
+			var err error
+			if proto == accounts.ProtoSSH {
+				newExp, err = accounts.RenewSSHAccount(target, days)
+			} else {
+				newExp, err = accounts.RenewXrayAccount(proto, target, days)
+			}
+			if err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: fmt.Sprintf("Renewed %s until %s", target, newExp)}
+		})
 
 	case formChangeIPLimit:
 		newLim, _ := strconv.Atoi(m.fFields[0].Value)
-		if err := accounts.ChangeIPLimit(m.proto, m.fTargetUsr, newLim); err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, m.setNotice(okStyle.Render(fmt.Sprintf("Updated IP limit for %s to %d", m.fTargetUsr, newLim)))
+		proto := m.proto
+		target := m.fTargetUsr
+		return m, m.startAsync("Updating IP limit for "+target+"...", viewProtoMenu, func() opResultMsg {
+			if err := accounts.ChangeIPLimit(proto, target, newLim); err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: fmt.Sprintf("Updated IP limit for %s to %d", target, newLim)}
+		})
 
 	case formChangeQuotaGB:
 		newQ, _ := strconv.Atoi(m.fFields[0].Value)
-		if err := accounts.ChangeQuotaGB(m.proto, m.fTargetUsr, newQ); err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
-		}
-		m.snap = sysinfo.Collect()
-		m.view = viewProtoMenu
-		m.cursor = 0
-		return m, m.setNotice(okStyle.Render(fmt.Sprintf("Updated quota for %s to %d GB", m.fTargetUsr, newQ)))
+		proto := m.proto
+		target := m.fTargetUsr
+		return m, m.startAsync("Updating quota for "+target+"...", viewProtoMenu, func() opResultMsg {
+			if err := accounts.ChangeQuotaGB(proto, target, newQ); err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: fmt.Sprintf("Updated quota for %s to %d GB", target, newQ)}
+		})
 
 	case formChangeDomain:
 		dom := strings.TrimSpace(m.fFields[0].Value)
-		if err := sysops.ChangeDomain(dom); err != nil {
-			return m, m.setNotice(errStyle.Render(err.Error()))
+		if dom == "" {
+			return m, m.setNotice(errStyle.Render("domain is required"))
 		}
-		m.snap = sysinfo.Collect()
-		m.view = viewSystem
-		m.cursor = 0
-		return m, m.setNotice(okStyle.Render("Domain updated to " + dom))
+		return m, m.startAsync("Updating domain to "+dom+"...", viewSystem, func() opResultMsg {
+			if err := sysops.ChangeDomain(dom); err != nil {
+				return opResultMsg{notice: err.Error(), isErr: true}
+			}
+			return opResultMsg{notice: "Domain updated to " + dom}
+		})
 
 	case formBotNotif:
 		if err := sysops.ConfigureBotNotif(m.fFields[0].Value, m.fFields[1].Value); err != nil {
@@ -894,27 +1063,26 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 	case formLimitSpeed:
 		down, _ := strconv.Atoi(m.fFields[0].Value)
 		up, _ := strconv.Atoi(m.fFields[1].Value)
-		res := sysops.SetLimitSpeed(down, up)
-		m.view = viewSystem
-		m.cursor = 0
-		return m, showInTerminal("LIMIT SPEED", res)
+		return m, m.startAsync("Applying speed limit...", viewSystem, func() opResultMsg {
+			return opResultMsg{title: "LIMIT SPEED", body: sysops.SetLimitSpeed(down, up)}
+		})
 
 	case formAutoBackup:
+		tok := m.fFields[0].Value
+		cid := m.fFields[1].Value
 		hour, err := strconv.Atoi(strings.TrimSpace(m.fFields[2].Value))
 		if err != nil {
 			hour = 2
 		}
-		res := sysops.SetupTelegramAutoBackup(m.fFields[0].Value, m.fFields[1].Value, hour)
-		m.view = viewBackup
-		m.cursor = 0
-		return m, showInTerminal("AUTO BACKUP", res)
+		return m, m.startAsync("Configuring Telegram backup...", viewBackup, func() opResultMsg {
+			return opResultMsg{title: "AUTO BACKUP", body: sysops.SetupTelegramAutoBackup(tok, cid, hour)}
+		})
 
 	case formRestoreBackup:
-		res := sysops.RestoreData(m.fFields[0].Value)
-		m.snap = sysinfo.Collect()
-		m.view = viewBackup
-		m.cursor = 0
-		return m, showInTerminal("RESTORE", res)
+		path := m.fFields[0].Value
+		return m, m.startAsync("Restoring backup archive...", viewBackup, func() opResultMsg {
+			return opResultMsg{title: "RESTORE", body: sysops.RestoreData(path)}
+		})
 	}
 	return m, nil
 }
@@ -1043,49 +1211,57 @@ func (m *Model) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 
 		case pickLock:
-			var err error
-			if m.proto == accounts.ProtoSSH {
-				err = accounts.LockSSHAccount(target)
-			} else {
-				err = accounts.LockXrayAccount(m.proto, target)
-			}
-			m.snap = sysinfo.Collect()
-			m.view = viewProtoMenu
-			m.cursor = 0
-			if err != nil {
-				return m, m.setNotice(errStyle.Render("Lock failed: " + err.Error()))
-			}
-			return m, m.setNotice(okStyle.Render(fmt.Sprintf("Locked %s", target)))
+			proto := m.proto
+			return m, m.startAsync("Locking "+target+"...", viewProtoMenu, func() opResultMsg {
+				var err error
+				if proto == accounts.ProtoSSH {
+					err = accounts.LockSSHAccount(target)
+				} else {
+					err = accounts.LockXrayAccount(proto, target)
+				}
+				if err != nil {
+					return opResultMsg{notice: "Lock failed: " + err.Error(), isErr: true}
+				}
+				return opResultMsg{notice: "Locked " + target}
+			})
 
 		case pickUnlock:
-			var err error
-			if m.proto == accounts.ProtoSSH {
-				err = accounts.UnlockSSHAccount(target)
-			} else {
-				err = accounts.UnlockXrayAccount(m.proto, target)
-			}
-			m.snap = sysinfo.Collect()
-			m.view = viewProtoMenu
-			m.cursor = 0
-			if err != nil {
-				return m, m.setNotice(errStyle.Render("Unlock failed: " + err.Error()))
-			}
-			return m, m.setNotice(okStyle.Render(fmt.Sprintf("Unlocked %s", target)))
+			proto := m.proto
+			return m, m.startAsync("Unlocking "+target+"...", viewProtoMenu, func() opResultMsg {
+				var err error
+				if proto == accounts.ProtoSSH {
+					err = accounts.UnlockSSHAccount(target)
+				} else {
+					err = accounts.UnlockXrayAccount(proto, target)
+				}
+				if err != nil {
+					return opResultMsg{notice: "Unlock failed: " + err.Error(), isErr: true}
+				}
+				return opResultMsg{notice: "Unlocked " + target}
+			})
 
 		case pickDelete:
-			var err error
-			if m.proto == accounts.ProtoSSH {
-				err = accounts.DeleteSSHAccount(target)
-			} else {
-				err = accounts.DeleteXrayAccount(m.proto, target)
+			proto := m.proto
+			pUpper := strings.ToUpper(string(proto))
+			m.view = viewConfirm
+			m.cTitle = "DELETE ACCOUNT"
+			m.cPrompt = fmt.Sprintf("Delete %s account %q?", pUpper, target)
+			m.cBack = viewPickUser
+			m.cRun = func(mm *Model) tea.Cmd {
+				return mm.startAsync("Deleting "+target+"...", viewProtoMenu, func() opResultMsg {
+					var err error
+					if proto == accounts.ProtoSSH {
+						err = accounts.DeleteSSHAccount(target)
+					} else {
+						err = accounts.DeleteXrayAccount(proto, target)
+					}
+					if err != nil {
+						return opResultMsg{notice: "Delete failed: " + err.Error(), isErr: true}
+					}
+					return opResultMsg{notice: "Deleted " + target}
+				})
 			}
-			m.snap = sysinfo.Collect()
-			m.view = viewProtoMenu
-			m.cursor = 0
-			if err != nil {
-				return m, m.setNotice(errStyle.Render("Delete failed: " + err.Error()))
-			}
-			return m, m.setNotice(okStyle.Render(fmt.Sprintf("Deleted %s", target)))
+			return m, nil
 		}
 	default:
 		if len(msg.Runes) > 0 {
@@ -1108,9 +1284,31 @@ func (m *Model) updatePicker(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) View() string {
 	var b strings.Builder
 
-	b.WriteString(mainLine() + "\n")
-	b.WriteString(bannerStyle.Render("ZE-VPN PANEL") + "\n")
-	b.WriteString(mainLine() + "\n")
+	w := m.panelW()
+	b.WriteString(m.mainLine() + "\n")
+	b.WriteString(bannerStyle.Width(w).Render("ZE-VPN PANEL") + "\n")
+	b.WriteString(m.mainLine() + "\n")
+
+	if m.view == viewLoading {
+		b.WriteString("\n  " + titleStyle.Render(m.loadLabel) + "\n\n")
+		trackW := w - 4
+		if trackW > 36 {
+			trackW = 36
+		}
+		b.WriteString("  " + renderLoadingBar(m.loadFrame, trackW) + "\n\n")
+		b.WriteString(m.mainLine() + "\n")
+		b.WriteString(mutedStyle.Render("  Please wait...") + "\n")
+		return b.String()
+	}
+
+	if m.view == viewConfirm {
+		b.WriteString("\n  " + titleStyle.Render(m.cTitle) + "\n")
+		b.WriteString(m.thinLine() + "\n")
+		b.WriteString("  " + warnStyle.Render(m.cPrompt) + "\n\n")
+		b.WriteString(m.mainLine() + "\n")
+		b.WriteString("  " + errStyle.Render("[y] Confirm") + mutedStyle.Render("  •  [n / Esc] Cancel") + "\n")
+		return b.String()
+	}
 
 	if m.view == viewDashboard {
 		b.WriteString(m.renderDashboard())
@@ -1119,7 +1317,7 @@ func (m *Model) View() string {
 
 	if m.view == viewForm {
 		b.WriteString("\n  " + titleStyle.Render(m.fTitle) + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 		sep := mutedStyle.Render(":")
 		for i, f := range m.fFields {
 			cursorMark := "  "
@@ -1141,7 +1339,7 @@ func (m *Model) View() string {
 		if m.notice != "" {
 			b.WriteString("\n  " + m.notice + "\n")
 		}
-		b.WriteString(mainLine() + "\n")
+		b.WriteString(m.mainLine() + "\n")
 		b.WriteString(mutedStyle.Render("  Tab Next  •  Enter Save  •  Esc/Ctrl+C Back") + "\n")
 		return b.String()
 	}
@@ -1176,7 +1374,7 @@ func (m *Model) View() string {
 		} else {
 			b.WriteString(mutedStyle.Render("  Type to search or use arrows") + "\n")
 		}
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 		if total == 0 {
 			b.WriteString(warnStyle.Render("  No matching accounts") + "\n")
 		} else {
@@ -1184,16 +1382,22 @@ func (m *Model) View() string {
 			if end > total {
 				end = total
 			}
+			if m.pOffset > 0 {
+				b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▲ %d more above", m.pOffset)) + "\n")
+			}
 			for i := m.pOffset; i < end; i++ {
 				a := filtered[i]
 				row := fmt.Sprintf(" %2d. %-18s  %s", i+1, a.Username, a.Expired)
 				if i == m.cursor {
-					b.WriteString(selRowStyle.Width(panelWidth).Render("▸"+row) + "\n")
+					b.WriteString(selRowStyle.Width(w).Render("▸"+row) + "\n")
 				} else {
 					b.WriteString(textStyle.Render(" "+row) + "\n")
 				}
 			}
-			b.WriteString(mainLine() + "\n")
+			if end < total {
+				b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▼ %d more below", total-end)) + "\n")
+			}
+			b.WriteString(m.mainLine() + "\n")
 			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  Enter Select  •  Esc Back", m.pOffset+1, end, total)) + "\n")
 		}
 		return b.String()
@@ -1201,19 +1405,19 @@ func (m *Model) View() string {
 
 	if m.view == viewSlowDNS {
 		b.WriteString("\n  " + titleStyle.Render("SLOWDNS") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Domain     "), accStyle.Render(m.snap.Domain)))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Nameserver "), accStyle.Render(m.snap.SlowDNSNS)))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Public Key "), warnStyle.Render(m.snap.SlowDNSPub)))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("UDP Port   "), textStyle.Render("53")))
-		b.WriteString(mainLine() + "\n")
+		b.WriteString(m.mainLine() + "\n")
 	} else if m.view == viewProtoMenu {
 		pTitle := strings.ToUpper(string(m.proto))
 		b.WriteString(fmt.Sprintf("\n  %s  %s\n", titleStyle.Render(pTitle), mutedStyle.Render(fmt.Sprintf("%d accounts", len(m.currentAccounts())))))
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	} else if m.view == viewBackup {
 		b.WriteString("\n  " + titleStyle.Render("TELEGRAM BACKUP") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 		tok, cid := sysops.ReadBotConfig()
 		botState := errStyle.Render("Not Configured")
 		if tok != "" && cid != "" {
@@ -1225,19 +1429,19 @@ func (m *Model) View() string {
 		}
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Telegram Bot"), botState))
 		b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("Auto Backup "), abState))
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	} else if m.view == viewSystem {
 		b.WriteString("\n  " + titleStyle.Render("SYSTEM") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	} else if m.view == viewServices {
 		b.WriteString("\n  " + titleStyle.Render("SERVICES") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	} else if m.view == viewAutoReboot {
 		b.WriteString("\n  " + titleStyle.Render("AUTO REBOOT") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	} else if m.view == viewAutokill {
 		b.WriteString("\n  " + titleStyle.Render("SSH AUTOKILL") + "\n")
-		b.WriteString(thinLine() + "\n")
+		b.WriteString(m.thinLine() + "\n")
 	}
 
 	if m.notice != "" {
@@ -1247,12 +1451,12 @@ func (m *Model) View() string {
 	items := m.itemsForCurrentView()
 	for i, it := range items {
 		if i == m.cursor {
-			b.WriteString(selRowStyle.Width(panelWidth).Render(fmt.Sprintf(" ▸ %s  %s", it.Key, it.Label)) + "\n")
+			b.WriteString(selRowStyle.Width(w).Render(fmt.Sprintf(" ▸ %s  %s", it.Key, it.Label)) + "\n")
 		} else {
 			b.WriteString(fmt.Sprintf("   %s  %s\n", warnStyle.Render(it.Key), textStyle.Render(it.Label)))
 		}
 	}
-	b.WriteString(mainLine() + "\n")
+	b.WriteString(m.mainLine() + "\n")
 	b.WriteString(mutedStyle.Render("  ↑/↓ Navigate  •  Enter Select  •  Esc Back") + "\n")
 	return b.String()
 }
@@ -1261,23 +1465,23 @@ func (m *Model) renderDashboard() string {
 	var b strings.Builder
 
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("OS     "), textStyle.Render(m.snap.OSName)))
-	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("RAM    "), textStyle.Render(fmt.Sprintf("%dM / %dM", m.snap.MemUsedMB, m.snap.MemTotalMB))))
-	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("SWAP   "), textStyle.Render(fmt.Sprintf("%dM", m.snap.SwapTotalMB))))
+	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s  %s\n", labelStyle.Render("RAM    "), textStyle.Render(fmt.Sprintf("%dM/%dM", m.snap.MemUsedMB, m.snap.MemTotalMB)), renderMiniBar(m.snap.MemPercent, 8)))
+	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s  %s\n", labelStyle.Render("DISK   "), textStyle.Render(fmt.Sprintf("%.1fG/%.1fG", m.snap.DiskUsedGB, m.snap.DiskTotalGB)), renderMiniBar(m.snap.DiskPercent, 8)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("CITY   "), textStyle.Render(m.snap.City)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("ISP    "), textStyle.Render(m.snap.ISP)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("IP     "), accStyle.Render(m.snap.IP)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("DOMAIN "), accStyle.Render(m.snap.Domain)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("UPTIME "), textStyle.Render(m.snap.Uptime)))
-	b.WriteString(thinLine() + "\n")
+	b.WriteString(m.thinLine() + "\n")
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %-13s %s\n", labelStyle.Render("MONTH  "), textStyle.Render(m.snap.BW.MonthTotal), mutedStyle.Render(m.snap.BW.MonthName)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("RX     "), textStyle.Render(m.snap.BW.MonthRX)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("TX     "), textStyle.Render(m.snap.BW.MonthTX)))
-	b.WriteString(thinLine() + "\n")
+	b.WriteString(m.thinLine() + "\n")
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %-13s %s\n", labelStyle.Render("DAY    "), textStyle.Render(m.snap.BW.DayTotal), mutedStyle.Render(m.snap.BW.DayName)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("RX     "), textStyle.Render(m.snap.BW.DayRX)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("TX     "), textStyle.Render(m.snap.BW.DayTX)))
 	b.WriteString(fmt.Sprintf("  %s "+mutedStyle.Render(":")+" %s\n", labelStyle.Render("RATE   "), textStyle.Render(m.snap.BW.TrafficRate)))
-	b.WriteString(mainLine() + "\n")
+	b.WriteString(m.mainLine() + "\n")
 
 	svcBadge := func(name string) string {
 		for _, s := range m.snap.Services {
@@ -1296,15 +1500,19 @@ func (m *Model) renderDashboard() string {
 		labelStyle.Render("HAPROXY"), svcBadge("haproxy"),
 		labelStyle.Render("DNS"), svcBadge("slowdns"),
 	))
-	b.WriteString(mainLine() + "\n")
+	b.WriteString(m.mainLine() + "\n")
 
-	b.WriteString(lipgloss.NewStyle().Width(panelWidth).Align(lipgloss.Center).Foreground(colorLabel).Render("ACCOUNTS") + "\n")
-	b.WriteString(thinLine() + "\n")
-	b.WriteString(fmt.Sprintf("    %s "+mutedStyle.Render(":")+" %-4s %s\n", labelStyle.Render("SSH    "), warnStyle.Render(fmt.Sprintf("%d", len(m.snap.SSHAccounts))), mutedStyle.Render("active")))
-	b.WriteString(fmt.Sprintf("    %s "+mutedStyle.Render(":")+" %-4s %s\n", labelStyle.Render("VMESS  "), warnStyle.Render(fmt.Sprintf("%d", len(m.snap.VMessAccs))), mutedStyle.Render("active")))
-	b.WriteString(fmt.Sprintf("    %s "+mutedStyle.Render(":")+" %-4s %s\n", labelStyle.Render("VLESS  "), warnStyle.Render(fmt.Sprintf("%d", len(m.snap.VLESSAccs))), mutedStyle.Render("active")))
-	b.WriteString(fmt.Sprintf("    %s "+mutedStyle.Render(":")+" %-4s %s\n", labelStyle.Render("TROJAN "), warnStyle.Render(fmt.Sprintf("%d", len(m.snap.TrojanAccs))), mutedStyle.Render("active")))
-	b.WriteString(mainLine() + "\n")
+	w := m.panelW()
+	sep := mutedStyle.Render(":")
+	b.WriteString(lipgloss.NewStyle().Width(w).Align(lipgloss.Center).Foreground(colorLabel).Render("ACCOUNTS") + "\n")
+	b.WriteString(m.thinLine() + "\n")
+	b.WriteString(fmt.Sprintf("  %s %s %-5s     %s %s %s\n",
+		labelStyle.Render("SSH   "), sep, warnStyle.Render(fmt.Sprintf("%-4d", len(m.snap.SSHAccounts))),
+		labelStyle.Render("VMESS "), sep, warnStyle.Render(fmt.Sprintf("%-4d", len(m.snap.VMessAccs)))))
+	b.WriteString(fmt.Sprintf("  %s %s %-5s     %s %s %s\n",
+		labelStyle.Render("VLESS "), sep, warnStyle.Render(fmt.Sprintf("%-4d", len(m.snap.VLESSAccs))),
+		labelStyle.Render("TROJAN"), sep, warnStyle.Render(fmt.Sprintf("%-4d", len(m.snap.TrojanAccs)))))
+	b.WriteString(m.mainLine() + "\n")
 
 	if m.notice != "" {
 		b.WriteString("  " + m.notice + "\n")
@@ -1312,15 +1520,19 @@ func (m *Model) renderDashboard() string {
 
 	items := m.itemsForCurrentView()
 	half := (len(items) + 1) / 2
+	cellW := (w - 6) / 2
+	if cellW < 19 {
+		cellW = 19
+	}
 	for i := 0; i < half; i++ {
-		left := renderMenuCell(items[i], i == m.cursor, 24)
+		left := renderMenuCell(items[i], i == m.cursor, cellW)
 		right := ""
 		if i+half < len(items) {
-			right = renderMenuCell(items[i+half], i+half == m.cursor, 24)
+			right = renderMenuCell(items[i+half], i+half == m.cursor, cellW)
 		}
 		b.WriteString("  " + left + "  " + right + "\n")
 	}
-	b.WriteString(mainLine() + "\n")
+	b.WriteString(m.mainLine() + "\n")
 	b.WriteString(mutedStyle.Render("  ↑/↓ Select  •  Enter Open  •  r Refresh  •  q Quit") + "\n")
 	return b.String()
 }
