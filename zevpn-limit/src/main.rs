@@ -1,4 +1,5 @@
 mod config;
+mod ip_guard;
 mod quota;
 mod telegram;
 mod xray;
@@ -155,6 +156,7 @@ async fn async_main(args: Args) {
     let mut user_cache = UserCache::new();
     let mut usage_store = UsageStore::new();
     let notifier = TelegramNotifier::new(args.bot_db);
+    let mut ip_guard = ip_guard::IpGuardState::new();
 
     let mut poll_ticker = time::interval(Duration::from_secs(args.interval.max(1)));
     poll_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -163,6 +165,9 @@ async fn async_main(args: Args) {
     flush_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Skip the immediate t=0 flush tick.
     flush_ticker.tick().await;
+
+    let mut ip_ticker = time::interval(Duration::from_secs(10));
+    ip_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -181,6 +186,9 @@ async fn async_main(args: Args) {
             }
             _ = flush_ticker.tick() => {
                 usage_store.flush_all(args.dry_run);
+            }
+            _ = ip_ticker.tick() => {
+                ip_guard.run_cycle(&notifier, args.dry_run).await;
             }
             _ = shutdown_signal() => {
                 eprintln!("[INFO] shutdown signal received; flushing pending usage to disk");

@@ -71,17 +71,17 @@ update_udpgw_rust() {
 }
 update_xray_lite_rust() {
     # Lewati otomatis jika xray-lite-rs sudah terpasang
-    if [[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray --version 2>&1 | grep -q "xray-lite"; then
+    if [[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray --version 2>&1 | grep -q "xray-lite 1.1.0"; then
         return 0
     fi
 
     local xray_url=""
     case "$(uname -m)" in
         x86_64|amd64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-amd64"
+            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-amd64"
             ;;
         aarch64|arm64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-arm64"
+            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-arm64"
             ;;
         *)
             return 0
@@ -105,7 +105,7 @@ update_xray_lite_rust() {
 }
 migrate_ws_rs() {
     # Sudah memakai ws-rs? Skip agar update cepat & idempotent
-    if [[ -x /usr/bin/ws ]] && /usr/bin/ws --version 2>&1 | grep -q "ws-rs v1.1.0"; then
+    if [[ -x /usr/bin/ws ]] && /usr/bin/ws --version 2>&1 | grep -q "ws-rs v1.2.0"; then
         return 0
     fi
 
@@ -277,17 +277,23 @@ sync_multi_transport_configs() {
         fi
     fi
 
-    # 2c. Perbarui /usr/bin/limit-ip ke versi aman (notify-only, tanpa hapus akun)
-    if curl -fsSL -H "Cache-Control: no-cache" "${RAW_REPO}limit/limit-ip?t=$(date +%s)" -o /tmp/limit-ip.new; then
-        chmod +x /tmp/limit-ip.new
-        mv -f /tmp/limit-ip.new /usr/bin/limit-ip
-        for svc in vmip vlip trip; do
-            if systemctl is-active --quiet "$svc" 2>/dev/null; then
-                systemctl restart "$svc" >/dev/null 2>&1 || true
-            fi
-        done
+    # 2c. Pensiunkan service Bash vmip/vlip/trip (digantikan native IP limiter di xray-lite-rs + zevpn-limit)
+    for svc in vmip vlip trip; do
+        systemctl disable --now "$svc" >/dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/${svc}.service"
+    done
+    systemctl daemon-reload >/dev/null 2>&1 || true
+
+    # 2c1. Sinkronkan send-proxy di ws_ssh_backend HAProxy agar ws-rs mendapat IP asli klien SSH-WS
+    if [[ -f /etc/haproxy/haproxy.cfg ]] && grep -qE 'server[[:space:]]+ws_ssh_server[[:space:]]+127\.0\.0\.1:10015$' /etc/haproxy/haproxy.cfg; then
+        cp -f /etc/haproxy/haproxy.cfg /etc/haproxy/haproxy.cfg.bak.wspp
+        sed -i -E 's|(server[[:space:]]+ws_ssh_server[[:space:]]+127\.0\.0\.1:10015)$|\1 send-proxy|' /etc/haproxy/haproxy.cfg
+        if haproxy -c -f /etc/haproxy/haproxy.cfg >/dev/null 2>&1; then
+            systemctl reload haproxy >/dev/null 2>&1 || systemctl restart haproxy >/dev/null 2>&1
+        else
+            mv -f /etc/haproxy/haproxy.cfg.bak.wspp /etc/haproxy/haproxy.cfg
+        fi
     fi
-    rm -f /tmp/limit-ip.new
 
     # 2d. Sinkronkan map $client_real_ip (CF-Connecting-IP + real IP direct) pada Nginx
     if [[ -f /etc/nginx/nginx.conf ]] && ! grep -q "client_real_ip" /etc/nginx/nginx.conf; then

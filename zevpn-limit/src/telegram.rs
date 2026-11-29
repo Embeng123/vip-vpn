@@ -79,6 +79,41 @@ impl TelegramNotifier {
             Ok(_) => {}
         }
     }
+    pub async fn send_html(&self, html: &str) {
+        let Some(creds) = read_bot_db(&self.bot_db_path) else {
+            return;
+        };
+        let url = format!("https://api.telegram.org/bot{}/sendMessage", creds.token);
+        match Command::new("curl")
+            .args([
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "10",
+                "--output",
+                "/dev/null",
+                "--data-urlencode",
+                &format!("chat_id={}", creds.chat_id),
+                "--data-urlencode",
+                "disable_web_page_preview=1",
+                "--data-urlencode",
+                "parse_mode=html",
+                "--data-urlencode",
+                &format!("text={html}"),
+                &url,
+            ])
+            .status()
+            .await
+        {
+            Ok(status) if !status.success() => {
+                eprintln!("[WARN] telegram alert failed (curl exit {:?})", status.code());
+            }
+            Err(err) => {
+                eprintln!("[WARN] failed to execute curl for telegram alert: {err}");
+            }
+            Ok(_) => {}
+        }
+    }
 }
 
 fn read_bot_db(path: &Path) -> Option<BotCredentials> {

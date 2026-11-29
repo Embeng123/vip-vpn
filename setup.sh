@@ -379,10 +379,10 @@ clear
     XRAY_LITE_OK=0
     case "$(uname -m)" in
         x86_64|amd64)
-            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-amd64"
+            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-amd64"
             ;;
         aarch64|arm64)
-            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-arm64"
+            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-arm64"
             ;;
         *)
             XRAY_LITE_URL=""

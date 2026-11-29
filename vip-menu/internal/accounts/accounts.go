@@ -958,6 +958,23 @@ func ParseSSHLoginsFromText(logText string, liveDB, liveSSH map[string]bool) (db
 	return dbSess, sshSess
 }
 
+
+func resolveWSPeerIP(ipField string) string {
+	s := strings.TrimSpace(ipField)
+	var port string
+	if strings.HasPrefix(s, "127.0.0.1:") {
+		port = strings.TrimPrefix(s, "127.0.0.1:")
+	} else if strings.HasPrefix(s, "[::1]:") {
+		port = strings.TrimPrefix(s, "[::1]:")
+	}
+	if port != "" {
+		if realIP := readTrimmed(filepath.Join("/run/ws-peers", port), ""); realIP != "" {
+			return realIP
+		}
+	}
+	return ipField
+}
+
 func CheckSSHLogins() string {
 	liveDB, liveSSH := LivePIDsByComm()
 
@@ -984,7 +1001,7 @@ func CheckSSHLogins() string {
 		fmt.Fprintf(&b, "  %-7s %-16s %-6s %s\n", "PID", "Username", "Limit", "IP Address")
 		for _, s := range dbSess {
 			lim := readTrimmed(filepath.Join(protoIPLimitDir(ProtoSSH), s.Username), "-")
-			fmt.Fprintf(&b, "  %-7s %-16s %-6s %s\n", s.PID, s.Username, lim, s.IP)
+			fmt.Fprintf(&b, "  %-7s %-16s %-6s %s\n", s.PID, s.Username, lim, resolveWSPeerIP(s.IP))
 		}
 	}
 

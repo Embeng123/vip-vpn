@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -21,6 +22,65 @@ const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(60);
 const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+const WS_PEERS_DIR: &str = "/run/ws-peers";
+
+struct PeerMapGuard {
+    path: Option<PathBuf>,
+}
+
+impl PeerMapGuard {
+    fn register(local_port: Option<u16>, real_ip: &str) -> Self {
+        let Some(port) = local_port else {
+            return Self { path: None };
+        };
+        let ip = real_ip.trim();
+        if ip.is_empty() {
+            return Self { path: None };
+        }
+        let path = PathBuf::from(WS_PEERS_DIR).join(port.to_string());
+        if std::fs::write(&path, format!("{ip}\n")).is_ok() {
+            Self { path: Some(path) }
+        } else {
+            Self { path: None }
+        }
+    }
+}
+
+impl Drop for PeerMapGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn init_peers_dir() {
+    let dir = PathBuf::from(WS_PEERS_DIR);
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for e in entries.flatten() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Parses an optional HAProxy PROXY protocol v1 header at the start of `buf`.
+/// Returns `Some((real_ip, bytes_consumed))` if a complete `PROXY ...\r\n` line is present.
+fn strip_proxy_v1(buf: &[u8]) -> Option<(Option<String>, usize)> {
+    if !buf.starts_with(b"PROXY ") {
+        return None;
+    }
+    let crlf = buf.windows(2).position(|w| w == b"\r\n")?;
+    let line = std::str::from_utf8(&buf[..crlf]).ok()?;
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    // PROXY TCP4 <src_ip> <dst_ip> <src_port> <dst_port>
+    let real_ip = if parts.len() >= 3 && (parts[1] == "TCP4" || parts[1] == "TCP6") {
+        Some(parts[2].to_string())
+    } else {
+        None
+    };
+    Some((real_ip, crlf + 2))
+}
 
 pub fn configure_tcp_socket(stream: &TcpStream) {
     let _ = stream.set_nodelay(true);
@@ -49,6 +109,7 @@ pub async fn run_server(
     cfg: WsConfig,
     mut shutdown_rx: watch::Receiver<bool>,
 ) -> Result<(), String> {
+    init_peers_dir();
     let slots = Arc::new(Semaphore::new(cfg.max_connections.max(1)));
     let mut tasks = Vec::with_capacity(cfg.listen.len());
 
@@ -144,7 +205,9 @@ async fn handle_client(
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 2048];
 
-    // 1. Read initial bytes (either HTTP Upgrade header ending in \r\n\r\n, or raw TCP payload).
+    // 1. Read initial bytes (optional HAProxy PROXY v1 line, then HTTP Upgrade or raw TCP payload).
+    let mut proxy_real_ip: Option<String> = None;
+    let mut proxy_checked = false;
     let (is_http, header_end) = timeout(HANDSHAKE_TIMEOUT, async {
         loop {
             let n = client.read(&mut tmp).await?;
@@ -155,6 +218,30 @@ async fn handle_client(
                 ));
             }
             buf.extend_from_slice(&tmp[..n]);
+
+            if !proxy_checked {
+                if buf.starts_with(b"PROXY ") {
+                    if let Some((rip, consumed)) = strip_proxy_v1(&buf) {
+                        proxy_real_ip = rip;
+                        buf.drain(..consumed);
+                        proxy_checked = true;
+                        if buf.is_empty() {
+                            continue;
+                        }
+                    } else if buf.len() > 256 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid PROXY v1 header",
+                        ));
+                    } else {
+                        continue;
+                    }
+                } else if buf.len() >= 6 {
+                    proxy_checked = true;
+                } else {
+                    continue;
+                }
+            }
 
             if buf.len() >= 4 && !looks_like_http(&buf) {
                 return Ok((false, 0));
@@ -179,16 +266,22 @@ async fn handle_client(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "target dial timeout"))??;
     configure_tcp_socket(&target);
 
+    let local_port = target.local_addr().ok().map(|a| a.port());
+    let mut effective_ip = proxy_real_ip.unwrap_or_else(|| peer.ip().to_string());
+    let _peer_guard: PeerMapGuard;
+
     if is_http {
         let parsed = parse_http_headers(&buf[..header_end]);
+        if let Some(hdr_ip) = parsed.real_ip {
+            effective_ip = hdr_ip;
+        }
+        _peer_guard = PeerMapGuard::register(local_port, &effective_ip);
+
         let resp = build_101_response(parsed.ws_key.as_deref());
         client.write_all(&resp).await?;
 
         if verbose >= 1 {
-            let src = parsed
-                .real_ip
-                .unwrap_or_else(|| peer.ip().to_string());
-            eprintln!("[ws-rs] {src} upgraded -> {target_addr}");
+            eprintln!("[ws-rs] {effective_ip} upgraded -> {target_addr}");
         }
 
         // Handle [split] double-header payloads (e.g. BMOVE/CONNECT followed by GET Upgrade)
@@ -224,8 +317,9 @@ async fn handle_client(
             target.write_all(&leftover).await?;
         }
     } else {
+        _peer_guard = PeerMapGuard::register(local_port, &effective_ip);
         if verbose >= 1 {
-            eprintln!("[ws-rs] {peer} raw passthrough -> {target_addr}");
+            eprintln!("[ws-rs] {effective_ip} raw passthrough -> {target_addr}");
         }
         target.write_all(&buf).await?;
     }
