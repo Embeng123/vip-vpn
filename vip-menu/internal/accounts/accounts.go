@@ -34,11 +34,15 @@ const (
 	ProtoTrojan Protocol = "trojan"
 )
 
-var validUserRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+var validUserRe = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
+
+func NormalizeUsername(u string) string {
+	return strings.ToLower(strings.TrimSpace(u))
+}
 
 func ValidateUsername(u string) error {
 	if !validUserRe.MatchString(u) {
-		return fmt.Errorf("invalid username: use letters, numbers, -, _")
+		return fmt.Errorf("username must be letters and numbers only")
 	}
 	return nil
 }
@@ -85,6 +89,19 @@ func RandomPassword(length int) string {
 		buf[i], buf[j] = buf[j], buf[i]
 	}
 	return string(buf)
+}
+
+func RandomPasswordRange(minLen, maxLen int) string {
+	if minLen < 2 {
+		minLen = 6
+	}
+	if maxLen < minLen {
+		maxLen = minLen
+	}
+	var b [1]byte
+	_, _ = rand.Read(b[:])
+	length := minLen + int(b[0])%(maxLen-minLen+1)
+	return RandomPassword(length)
 }
 
 func ParseTrialDuration(raw string) (time.Duration, string, error) {
@@ -320,6 +337,7 @@ func BuildXrayLinks(p Protocol, domain, user, uuid string) XrayLinks {
 }
 
 func AddXrayAccountToFile(configPath string, params XrayCreateParams) (uuid, exp string, err error) {
+	params.Username = NormalizeUsername(params.Username)
 	if err := ValidateUsername(params.Username); err != nil {
 		return "", "", err
 	}
@@ -396,6 +414,7 @@ func AddXrayAccountToFile(configPath string, params XrayCreateParams) (uuid, exp
 }
 
 func CreateXrayAccount(params XrayCreateParams) (string, error) {
+	params.Username = NormalizeUsername(params.Username)
 	uuid, exp, err := AddXrayAccountToFile(XrayConfigPath, params)
 	if err != nil {
 		return "", err
@@ -651,11 +670,13 @@ type SSHCreateParams struct {
 }
 
 func CreateSSHAccount(params SSHCreateParams) (string, error) {
+	params.Username = NormalizeUsername(params.Username)
 	if err := ValidateUsername(params.Username); err != nil {
 		return "", err
 	}
+	params.Password = strings.TrimSpace(params.Password)
 	if params.Password == "" {
-		return "", fmt.Errorf("password is required")
+		params.Password = RandomPasswordRange(6, 10)
 	}
 	if params.Days <= 0 {
 		params.Days = 1

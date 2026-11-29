@@ -132,3 +132,27 @@ func TestParseTrialDuration(t *testing.T) {
 		t.Fatalf("expected error for empty duration")
 	}
 }
+
+
+func TestValidateAndNormalizeUsername(t *testing.T) {
+	if got := NormalizeUsername("  JohnDoe99 "); got != "johndoe99" {
+		t.Fatalf("expected johndoe99, got %q", got)
+	}
+	if err := ValidateUsername("John99"); err != nil {
+		t.Fatalf("expected valid alphanumeric username, got %v", err)
+	}
+	for _, bad := range []string{"", "john doe", "john_1", "john-1", "john@1"} {
+		if err := ValidateUsername(bad); err == nil {
+			t.Fatalf("expected error for invalid username %q", bad)
+		}
+	}
+}
+
+func TestRandomPasswordRange(t *testing.T) {
+	for i := 0; i < 30; i++ {
+		pw := RandomPasswordRange(6, 10)
+		if len(pw) < 6 || len(pw) > 10 {
+			t.Fatalf("expected length 6..10, got %d (%q)", len(pw), pw)
+		}
+	}
+}

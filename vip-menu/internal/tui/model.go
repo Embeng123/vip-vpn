@@ -67,6 +67,7 @@ type formField struct {
 	Value       string
 	Placeholder string
 	Numeric     bool
+	AlnumOnly   bool
 }
 
 type menuItem struct {
@@ -200,21 +201,51 @@ func renderMiniBar(pct, width int) string {
 		mutedStyle.Render(fmt.Sprintf(" %d%%", pct))
 }
 
-func renderLoadingBar(frame, trackW int) string {
-	barW := 8
-	if trackW < 16 {
-		trackW = 16
+var (
+	cometTrailStyles = []lipgloss.Style{
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#E0F2FE")),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#93C5FD")),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#60A5FA")),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#475569")),
+		lipgloss.NewStyle().Foreground(lipgloss.Color("#334155")),
 	}
-	maxPos := trackW - barW
+	cometIdleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#334155"))
+)
+
+func renderLoadingBar(frame, cells int) string {
+	if cells < 8 {
+		cells = 8
+	}
+	if cells > 14 {
+		cells = 14
+	}
+	maxPos := cells - 1
 	cycle := maxPos * 2
-	pos := frame % cycle
-	if pos > maxPos {
-		pos = cycle - pos
+	step := frame % cycle
+	pos := step
+	dir := 1
+	if step > maxPos {
+		pos = cycle - step
+		dir = -1
 	}
-	left := strings.Repeat("░", pos)
-	mid := strings.Repeat("█", barW)
-	right := strings.Repeat("░", maxPos-pos)
-	return mutedStyle.Render(left) + accStyle.Render(mid) + mutedStyle.Render(right)
+	var b strings.Builder
+	for i := 0; i < cells; i++ {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		// Distance behind the moving head along its travel direction
+		dist := (pos - i) * dir
+		if dist >= 0 && dist < len(cometTrailStyles) {
+			glyph := "■"
+			if dist >= 3 {
+				glyph = "▪"
+			}
+			b.WriteString(cometTrailStyles[dist].Render(glyph))
+		} else {
+			b.WriteString(cometIdleStyle.Render("⬝"))
+		}
+	}
+	return b.String()
 }
 
 func NewModel(version string) *Model {
@@ -393,7 +424,7 @@ func (m *Model) startAsync(label string, back viewID, fn func() opResultMsg) tea
 	m.loadSeq++
 	m.notice = ""
 	seq := m.loadSeq
-	tickCmd := tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg {
+	tickCmd := tea.Tick(65*time.Millisecond, func(time.Time) tea.Msg {
 		return loadTickMsg{seq: seq}
 	})
 	workCmd := func() tea.Msg {
@@ -461,8 +492,8 @@ func startCreateForm() func(m *Model) tea.Cmd {
 			m.fMode = formCreateSSH
 			m.fTitle = "CREATE SSH ACCOUNT"
 			m.fFields = []formField{
-				{Label: "Username     ", Value: "", Placeholder: "john"},
-				{Label: "Password     ", Value: "", Placeholder: "secret"},
+				{Label: "Username     ", Value: "", Placeholder: "letters & numbers", AlnumOnly: true},
+				{Label: "Password     ", Value: "", Placeholder: "blank = random 6-10"},
 				{Label: "IP Limit     ", Value: "", Placeholder: "2", Numeric: true},
 				{Label: "Days Active  ", Value: "", Placeholder: "30", Numeric: true},
 			}
@@ -470,7 +501,7 @@ func startCreateForm() func(m *Model) tea.Cmd {
 			m.fMode = formCreateXray
 			m.fTitle = "CREATE " + strings.ToUpper(string(m.proto)) + " ACCOUNT"
 			m.fFields = []formField{
-				{Label: "Username     ", Value: "", Placeholder: "john"},
+				{Label: "Username     ", Value: "", Placeholder: "letters & numbers", AlnumOnly: true},
 				{Label: "IP Limit     ", Value: "", Placeholder: "2", Numeric: true},
 				{Label: "Quota GB     ", Value: "", Placeholder: "100", Numeric: true},
 				{Label: "Days Active  ", Value: "", Placeholder: "30", Numeric: true},
@@ -755,7 +786,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.view == viewLoading && msg.seq == m.loadSeq {
 			m.loadFrame++
 			seq := m.loadSeq
-			return m, tea.Tick(80*time.Millisecond, func(time.Time) tea.Msg {
+			return m, tea.Tick(65*time.Millisecond, func(time.Time) tea.Msg {
 				return loadTickMsg{seq: seq}
 			})
 		}
@@ -891,9 +922,19 @@ func (m *Model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "enter":
+		if err := m.validateFormField(m.fFocus); err != nil {
+			return m, m.setNotice(errStyle.Render(err.Error()))
+		}
+		m.notice = ""
 		if m.fFocus < len(m.fFields)-1 {
 			m.fFocus++
 			return m, nil
+		}
+		for i := range m.fFields {
+			if err := m.validateFormField(i); err != nil {
+				m.fFocus = i
+				return m, m.setNotice(errStyle.Render(err.Error()))
+			}
 		}
 		return m.submitForm()
 	case "backspace":
@@ -904,8 +945,12 @@ func (m *Model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	default:
 		if len(msg.Runes) > 0 {
+			f := m.fFields[m.fFocus]
 			for _, r := range msg.Runes {
-				if m.fFields[m.fFocus].Numeric && (r < '0' || r > '9') {
+				if f.Numeric && (r < '0' || r > '9') {
+					continue
+				}
+				if f.AlnumOnly && !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')) {
 					continue
 				}
 				if r >= 32 && r <= 126 {
@@ -917,19 +962,128 @@ func (m *Model) updateForm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func parseRequiredInt(raw, label string, minVal int) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("%s is required (number)", label)
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < minVal {
+		return 0, fmt.Errorf("%s must be a number >= %d", label, minVal)
+	}
+	return n, nil
+}
+
+func (m *Model) validateFormField(idx int) error {
+	if idx < 0 || idx >= len(m.fFields) {
+		return nil
+	}
+	v := strings.TrimSpace(m.fFields[idx].Value)
+	switch m.fMode {
+	case formCreateSSH:
+		switch idx {
+		case 0:
+			return accounts.ValidateUsername(v)
+		case 1:
+			if strings.ContainsAny(m.fFields[idx].Value, " \t\r\n") {
+				return fmt.Errorf("password cannot contain spaces")
+			}
+			return nil
+		case 2:
+			_, err := parseRequiredInt(v, "IP limit", 0)
+			return err
+		case 3:
+			_, err := parseRequiredInt(v, "Active days", 1)
+			return err
+		}
+	case formCreateXray:
+		switch idx {
+		case 0:
+			return accounts.ValidateUsername(v)
+		case 1:
+			_, err := parseRequiredInt(v, "IP limit", 0)
+			return err
+		case 2:
+			_, err := parseRequiredInt(v, "Quota GB", 0)
+			return err
+		case 3:
+			_, err := parseRequiredInt(v, "Active days", 1)
+			return err
+		}
+	case formTrialSSH:
+		switch idx {
+		case 0:
+			_, _, err := accounts.ParseTrialDuration(v)
+			return err
+		case 1:
+			_, err := parseRequiredInt(v, "IP limit", 0)
+			return err
+		}
+	case formTrialXray:
+		switch idx {
+		case 0:
+			_, _, err := accounts.ParseTrialDuration(v)
+			return err
+		case 1:
+			_, err := parseRequiredInt(v, "IP limit", 0)
+			return err
+		case 2:
+			_, err := parseRequiredInt(v, "Quota GB", 0)
+			return err
+		}
+	case formRenewAccount:
+		_, err := parseRequiredInt(v, "Days", 1)
+		return err
+	case formChangeIPLimit:
+		_, err := parseRequiredInt(v, "IP limit", 0)
+		return err
+	case formChangeQuotaGB:
+		_, err := parseRequiredInt(v, "Quota GB", 0)
+		return err
+	case formChangeDomain:
+		if v == "" || strings.Contains(v, " ") || !strings.Contains(v, ".") {
+			return fmt.Errorf("enter a valid domain name")
+		}
+	case formBotNotif:
+		if v == "" || strings.Contains(v, " ") {
+			return fmt.Errorf("field cannot be empty or contain spaces")
+		}
+	case formLimitSpeed:
+		_, err := parseRequiredInt(v, "Speed Mbps", 0)
+		return err
+	case formAutoBackup:
+		switch idx {
+		case 0, 1:
+			if v == "" || strings.Contains(v, " ") {
+				return fmt.Errorf("field cannot be empty or contain spaces")
+			}
+		case 2:
+			n, err := parseRequiredInt(v, "Daily hour", 0)
+			if err != nil || n > 23 {
+				return fmt.Errorf("daily hour must be 0-23")
+			}
+		}
+	case formRestoreBackup:
+		if v == "" {
+			return fmt.Errorf("archive path is required")
+		}
+	}
+	return nil
+}
+
 func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 	switch m.fMode {
 	case formCreateSSH:
-		user := strings.TrimSpace(m.fFields[0].Value)
+		user := accounts.NormalizeUsername(m.fFields[0].Value)
 		pass := strings.TrimSpace(m.fFields[1].Value)
 		if err := accounts.ValidateUsername(user); err != nil {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
 		if pass == "" {
-			return m, m.setNotice(errStyle.Render("password is required"))
+			pass = accounts.RandomPasswordRange(6, 10)
 		}
-		ipLim, _ := strconv.Atoi(m.fFields[2].Value)
-		days, _ := strconv.Atoi(m.fFields[3].Value)
+		ipLim, _ := strconv.Atoi(strings.TrimSpace(m.fFields[2].Value))
+		days, _ := strconv.Atoi(strings.TrimSpace(m.fFields[3].Value))
 		return m, m.startAsync("Creating SSH account "+user+"...", viewProtoMenu, func() opResultMsg {
 			detail, err := accounts.CreateSSHAccount(accounts.SSHCreateParams{
 				Username: user, Password: pass, Days: days, IPLimit: ipLim,
@@ -941,7 +1095,7 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 		})
 
 	case formCreateXray:
-		user := strings.TrimSpace(m.fFields[0].Value)
+		user := accounts.NormalizeUsername(m.fFields[0].Value)
 		if err := accounts.ValidateUsername(user); err != nil {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
@@ -966,9 +1120,6 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
 		ipLim, _ := strconv.Atoi(strings.TrimSpace(m.fFields[1].Value))
-		if ipLim <= 0 {
-			ipLim = 2
-		}
 		return m, m.startAsync("Creating SSH trial ("+durLabel+")...", viewProtoMenu, func() opResultMsg {
 			detail, err := accounts.CreateSSHTrialAccount(dur, durLabel, ipLim)
 			if err != nil {
@@ -983,9 +1134,6 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
 		ipLim, _ := strconv.Atoi(strings.TrimSpace(m.fFields[1].Value))
-		if ipLim <= 0 {
-			ipLim = 2
-		}
 		quotaGB, _ := strconv.Atoi(strings.TrimSpace(m.fFields[2].Value))
 		proto := m.proto
 		pUpper := strings.ToUpper(string(proto))
@@ -1291,11 +1439,7 @@ func (m *Model) View() string {
 
 	if m.view == viewLoading {
 		b.WriteString("\n  " + titleStyle.Render(m.loadLabel) + "\n\n")
-		trackW := w - 4
-		if trackW > 36 {
-			trackW = 36
-		}
-		b.WriteString("  " + renderLoadingBar(m.loadFrame, trackW) + "\n\n")
+		b.WriteString("  " + renderLoadingBar(m.loadFrame, 12) + "\n\n")
 		b.WriteString(m.mainLine() + "\n")
 		b.WriteString(mutedStyle.Render("  Please wait...") + "\n")
 		return b.String()
