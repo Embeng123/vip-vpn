@@ -2,6 +2,7 @@ use crate::telegram::TelegramNotifier;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -11,11 +12,13 @@ const SSH_IP_LIMIT_DIR: &str = "/etc/kyt/limit/ssh/ip";
 const WS_PEERS_DIR: &str = "/run/ws-peers";
 const ALERT_COOLDOWN: Duration = Duration::from_secs(600);
 const MAX_REJECT_LOG_BYTES: u64 = 1024 * 1024;
+const SSH_REQUIRED_STRIKES: u8 = 2;
 
 pub struct IpGuardState {
     reject_log_offset: u64,
     last_alert: HashMap<String, Instant>,
     pid_cache: HashMap<u32, (String, String)>,
+    ssh_strikes: HashMap<String, u8>,
 }
 
 impl IpGuardState {
@@ -25,6 +28,7 @@ impl IpGuardState {
             reject_log_offset: initial_offset,
             last_alert: HashMap::new(),
             pid_cache: HashMap::new(),
+            ssh_strikes: HashMap::new(),
         }
     }
 
@@ -79,7 +83,8 @@ impl IpGuardState {
         }
 
         for line in buf.lines() {
-            let (mut proto, mut user, mut ip, mut limit, mut active) = ("", "", "", "", "");
+            let (mut proto, mut user, mut ip, mut id_key, mut limit, mut active) =
+                ("", "", "", "", "", "");
             for tok in line.split_whitespace() {
                 if let Some(v) = tok.strip_prefix("proto=") {
                     proto = v;
@@ -87,6 +92,8 @@ impl IpGuardState {
                     user = v;
                 } else if let Some(v) = tok.strip_prefix("ip=") {
                     ip = v;
+                } else if let Some(v) = tok.strip_prefix("id=") {
+                    id_key = v;
                 } else if let Some(v) = tok.strip_prefix("limit=") {
                     limit = v;
                 } else if let Some(v) = tok.strip_prefix("active=") {
@@ -101,15 +108,20 @@ impl IpGuardState {
                 continue;
             }
             eprintln!(
-                "[INFO] xray multi-ip blocked proto={proto} user={user} blocked_ip={ip} limit={limit} active={active}"
+                "[INFO] xray multi-ip blocked proto={proto} user={user} ip={ip} id={id_key} limit={limit} active={active}"
             );
             if !dry_run {
                 let p_up = proto.to_ascii_uppercase();
+                let blocked_disp = if id_key.is_empty() {
+                    ip.to_string()
+                } else {
+                    format!("{ip} ({id_key})")
+                };
                 let html = format!(
                     "<b>MULTI-IP BLOCKED ({p_up})</b>\n\
                      <code>User    : {user}\n\
                      Limit   : {limit} IP\n\
-                     Blocked : {ip}\n\
+                     Blocked : {blocked_disp}\n\
                      Active  : {active}</code>"
                 );
                 notifier.send_html(&html).await;
@@ -121,6 +133,7 @@ impl IpGuardState {
         let live_pids = live_dropbear_pids();
         if live_pids.is_empty() {
             self.pid_cache.clear();
+            self.ssh_strikes.clear();
             return;
         }
 
@@ -148,46 +161,101 @@ impl IpGuardState {
             }
         }
 
-        let mut by_user: HashMap<String, HashMap<String, Vec<(u32, u64)>>> = HashMap::new();
-        for (&pid, (user, ip)) in &self.pid_cache {
+        // user -> id_key -> raw_ip -> Vec<(pid, start_ticks)>
+        let mut by_user: HashMap<String, HashMap<String, HashMap<String, Vec<(u32, u64)>>>> =
+            HashMap::new();
+        for (&pid, (user, raw_ip)) in &self.pid_cache {
             let start = *live_pids.get(&pid).unwrap_or(&0);
+            let id_key = ip_to_identity_key(raw_ip);
             by_user
                 .entry(user.clone())
                 .or_default()
-                .entry(ip.clone())
+                .entry(id_key)
+                .or_default()
+                .entry(raw_ip.clone())
                 .or_default()
                 .push((pid, start));
         }
 
-        for (user, ip_map) in by_user {
+        let active_users: HashSet<String> = by_user.keys().cloned().collect();
+        self.ssh_strikes.retain(|u, _| active_users.contains(u));
+
+        for (user, id_map) in by_user {
             let limit = read_ssh_ip_limit(&user);
-            if limit == 0 || ip_map.len() <= limit {
+            if limit == 0 {
+                self.ssh_strikes.remove(&user);
+                continue;
+            }
+            let max_raw_per_prefix = (limit.saturating_mul(3)).max(4);
+
+            let mut kill_pids: Vec<u32> = Vec::new();
+            let mut blocked_labels: Vec<String> = Vec::new();
+            let mut kept_labels: Vec<String> = Vec::new();
+
+            if id_map.len() > limit {
+                let mut id_entries: Vec<(String, u64, Vec<u32>)> = id_map
+                    .into_iter()
+                    .map(|(id_key, raw_map)| {
+                        let mut min_start = u64::MAX;
+                        let mut pids = Vec::new();
+                        for list in raw_map.into_values() {
+                            for (p, s) in list {
+                                if s < min_start {
+                                    min_start = s;
+                                }
+                                pids.push(p);
+                            }
+                        }
+                        (id_key, min_start, pids)
+                    })
+                    .collect();
+                id_entries.sort_by_key(|(_, start, _)| *start);
+
+                for (id_key, _, _) in &id_entries[..limit] {
+                    kept_labels.push(id_key.clone());
+                }
+                for (id_key, _, pids) in &id_entries[limit..] {
+                    blocked_labels.push(id_key.clone());
+                    kill_pids.extend(pids.iter().copied());
+                }
+            } else {
+                for (id_key, raw_map) in id_map {
+                    if raw_map.len() <= max_raw_per_prefix {
+                        continue;
+                    }
+                    let mut raw_entries: Vec<(String, u64, Vec<u32>)> = raw_map
+                        .into_iter()
+                        .map(|(ip, pids)| {
+                            let min_start = pids.iter().map(|(_, s)| *s).min().unwrap_or(u64::MAX);
+                            let p_list: Vec<u32> = pids.into_iter().map(|(p, _)| p).collect();
+                            (ip, min_start, p_list)
+                        })
+                        .collect();
+                    raw_entries.sort_by_key(|(_, start, _)| *start);
+                    for (ip, _, _) in &raw_entries[..max_raw_per_prefix] {
+                        kept_labels.push(ip.clone());
+                    }
+                    for (ip, _, pids) in &raw_entries[max_raw_per_prefix..] {
+                        blocked_labels.push(format!("{ip} ({id_key})"));
+                        kill_pids.extend(pids.iter().copied());
+                    }
+                }
+            }
+
+            if kill_pids.is_empty() {
+                self.ssh_strikes.remove(&user);
                 continue;
             }
 
-            let mut ip_entries: Vec<(String, u64, Vec<u32>)> = ip_map
-                .into_iter()
-                .map(|(ip, pids)| {
-                    let min_start = pids.iter().map(|(_, s)| *s).min().unwrap_or(u64::MAX);
-                    let pid_list: Vec<u32> = pids.into_iter().map(|(p, _)| p).collect();
-                    (ip, min_start, pid_list)
-                })
-                .collect();
-            ip_entries.sort_by_key(|(_, start, _)| *start);
-
-            let kept_ips: Vec<String> = ip_entries[..limit]
-                .iter()
-                .map(|(ip, _, _)| ip.clone())
-                .collect();
-            let mut blocked_ips: Vec<String> = Vec::new();
-            let mut kill_pids: Vec<u32> = Vec::new();
-            for (ip, _, pids) in &ip_entries[limit..] {
-                blocked_ips.push(ip.clone());
-                kill_pids.extend(pids.iter().copied());
+            let strikes = self.ssh_strikes.entry(user.clone()).or_insert(0);
+            *strikes = strikes.saturating_add(1);
+            if *strikes < SSH_REQUIRED_STRIKES {
+                continue;
             }
+            *strikes = 0;
 
             eprintln!(
-                "[INFO] ssh multi-ip enforce user={user} limit={limit} kept={kept_ips:?} killing_ips={blocked_ips:?} pids={kill_pids:?}"
+                "[INFO] ssh multi-ip enforce user={user} limit={limit} kept={kept_labels:?} blocked={blocked_labels:?} pids={kill_pids:?}"
             );
             if !dry_run {
                 for pid in &kill_pids {
@@ -202,13 +270,30 @@ impl IpGuardState {
                          Limit   : {limit} IP\n\
                          Blocked : {}\n\
                          Active  : {}</code>",
-                        blocked_ips.join(", "),
-                        kept_ips.join(", ")
+                        blocked_labels.join(", "),
+                        kept_labels.join(", ")
                     );
                     notifier.send_html(&html).await;
                 }
             }
         }
+    }
+}
+
+fn ip_to_identity_key(ip_str: &str) -> String {
+    match ip_str.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => {
+            let masked = u32::from(v4) & 0xFFFF_F000;
+            format!("{}/20", Ipv4Addr::from(masked))
+        }
+        Ok(IpAddr::V6(v6)) => {
+            let mut seg = v6.octets();
+            for b in seg.iter_mut().skip(7) {
+                *b = 0;
+            }
+            format!("{}/56", Ipv6Addr::from(seg))
+        }
+        Err(_) => ip_str.to_string(),
     }
 }
 

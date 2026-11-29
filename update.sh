@@ -71,17 +71,17 @@ update_udpgw_rust() {
 }
 update_xray_lite_rust() {
     # Lewati otomatis jika xray-lite-rs sudah terpasang
-    if [[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray --version 2>&1 | grep -q "xray-lite 1.1.0"; then
+    if [[ -x /usr/local/bin/xray ]] && /usr/local/bin/xray --version 2>&1 | grep -q "xray-lite 1.1.1"; then
         return 0
     fi
 
     local xray_url=""
     case "$(uname -m)" in
         x86_64|amd64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-amd64"
+            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.1/xray-lite-linux-amd64"
             ;;
         aarch64|arm64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.0/xray-lite-linux-arm64"
+            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.1/xray-lite-linux-arm64"
             ;;
         *)
             return 0
