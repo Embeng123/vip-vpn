@@ -749,9 +749,6 @@ func FormatSSHDetail(user, pass string, ipLimit int, expHuman string) string {
 	pub := readFirstNonEmpty([]string{"/etc/slowdns/server.pub", "/root/slowdns/server.pub"}, "Not set")
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
-	fmt.Fprintf(&b, "  SSH ACCOUNT\n")
-	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
 	fmt.Fprintf(&b, "Host          : %s\n", domain)
 	fmt.Fprintf(&b, "IP VPS        : %s\n", ip)
 	fmt.Fprintf(&b, "Username      : %s\n", user)
@@ -915,9 +912,6 @@ func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
-	fmt.Fprintf(&b, "  %s ACTIVE LOGINS\n", strings.ToUpper(string(p)))
-	fmt.Fprintf(&b, "────────────────────────────────────────────────────\n")
 	if len(activeByID) == 0 {
 		b.WriteString("  No active sessions.\n")
 		return b.String()
@@ -927,7 +921,12 @@ func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 		names = append(names, u)
 	}
 	sort.Strings(names)
-	for _, u := range names {
+	fmt.Fprintf(&b, "Active Users  : %d\n", len(names))
+	b.WriteString("────────────────────────────────────────────────\n")
+	for idx, u := range names {
+		if idx > 0 {
+			b.WriteByte('\n')
+		}
 		idKeys := make([]string, 0, len(activeByID[u]))
 		rawTotal := 0
 		for idKey, ipSet := range activeByID[u] {
@@ -936,14 +935,26 @@ func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 		}
 		sort.Strings(idKeys)
 		lim := readTrimmed(filepath.Join(protoIPLimitDir(p), u), "-")
-		fmt.Fprintf(&b, "  %-16s [%d/%s ID | %d IP]\n", u, len(idKeys), lim, rawTotal)
+		fmt.Fprintf(&b, "%-16s  [%d/%s ID  •  %d IP]\n", u, len(idKeys), lim, rawTotal)
 		for _, idKey := range idKeys {
 			ips := make([]string, 0, len(activeByID[u][idKey]))
 			for ip := range activeByID[u][idKey] {
 				ips = append(ips, ip)
 			}
 			sort.Strings(ips)
-			fmt.Fprintf(&b, "    %-18s : %s\n", idKey, strings.Join(ips, ", "))
+			fmt.Fprintf(&b, "  %s\n", idKey)
+			for i := 0; i < len(ips); {
+				if strings.Contains(ips[i], ":") {
+					fmt.Fprintf(&b, "    %s\n", ips[i])
+					i++
+				} else if i+1 < len(ips) && !strings.Contains(ips[i+1], ":") {
+					fmt.Fprintf(&b, "    %s, %s\n", ips[i], ips[i+1])
+					i += 2
+				} else {
+					fmt.Fprintf(&b, "    %s\n", ips[i])
+					i++
+				}
+			}
 		}
 	}
 	return b.String()

@@ -614,7 +614,7 @@ func runReport(title string, fn func() string, back viewID) func(m *Model) tea.C
 
 func runUpdateClean() func(m *Model) tea.Cmd {
 	return func(m *Model) tea.Cmd {
-		script := `clear
+		script := `printf "\033[3J\033[2J\033[H"
 printf "\033[1;38;2;241;245;249mSYSTEM UPDATE\033[0m\n\033[38;2;71;85;105m────────────────────────────────────────────────\033[0m\n"
 printf "\033[38;2;203;213;225mChecking latest release...\033[0m\n"
 SHA=$(curl -fsSL -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/azziz1601/vip/commits/main" 2>/dev/null | tr -dc 'a-fA-F0-9')
@@ -629,7 +629,8 @@ else
   printf "\033[38;2;252;165;165mUpdate failed.\033[0m\n"
 fi
 printf "\n\033[38;2;100;116;139mPress Enter to return...\033[0m"
-read -r _ || true`
+read -r _ || true
+printf "\033[3J\033[2J\033[H"`
 		cmd := exec.Command("bash", "-c", script)
 		return tea.ExecProcess(cmd, func(err error) tea.Msg { return execFinishedMsg{err: nil} })
 	}
@@ -696,7 +697,7 @@ func showInTerminal(title, body string) tea.Cmd {
 		title, strings.Repeat("─", 48), styleTerminalBody(body))
 	_ = f.Close()
 
-	script := `clear; cat "$1"; rm -f "$1"; printf "\n\033[38;2;100;116;139mPress Enter to return...\033[0m"; read -r _ || true`
+	script := `printf "\033[3J\033[2J\033[H"; cat "$1"; rm -f "$1"; printf "\n\033[38;2;100;116;139mPress Enter to return...\033[0m"; read -r _ || true; printf "\033[3J\033[2J\033[H"`
 	cmd := exec.Command("bash", "-c", script, "_", tmpPath)
 	return tea.ExecProcess(cmd, func(err error) tea.Msg {
 		return execFinishedMsg{err: nil}

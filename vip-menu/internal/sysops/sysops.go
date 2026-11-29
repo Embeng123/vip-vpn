@@ -49,8 +49,6 @@ func BandwidthReport() string {
 
 func PortInfo() string {
 	var b strings.Builder
-	b.WriteString("SERVICE PORTS\n")
-	b.WriteString("────────────────────────────────────────────────────\n")
 	rows := [][2]string{
 		{"TLS Multi-Transport", "443"},
 		{"Non-TLS Multi-Transport", "80, 8080, 8880, 2080, 2082"},
@@ -100,8 +98,6 @@ func MultiLoginSSH() string {
 	}
 
 	var b strings.Builder
-	b.WriteString("SSH MULTI LOGIN CHECK\n")
-	b.WriteString("────────────────────────────────────────────────────\n")
 	var over []string
 	users := make([]string, 0, len(byUser))
 	for u := range byUser {
