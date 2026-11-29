@@ -868,6 +868,101 @@ func ResolveRealIP(ipField string) string {
 	return s
 }
 
+
+type XrayIPGroup struct {
+	Prefix string
+	IPs    []string
+}
+
+type XrayUserLogin struct {
+	Username string
+	Limit    int
+	LimitStr string
+	Groups   []XrayIPGroup
+	RawTotal int
+}
+
+func CollectXrayLoginsFromLog(logPath string, users []string, p Protocol) []XrayUserLogin {
+	userSet := make(map[string]struct{}, len(users))
+	for _, u := range users {
+		userSet[u] = struct{}{}
+	}
+	activeByID := make(map[string]map[string]map[string]struct{})
+
+	if f, err := os.Open(logPath); err == nil {
+		defer f.Close()
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			line := sc.Text()
+			idx := strings.LastIndex(line, "email: ")
+			if idx < 0 {
+				continue
+			}
+			email := strings.TrimSpace(line[idx+len("email: "):])
+			if _, ok := userSet[email]; !ok {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 3 {
+				continue
+			}
+			raw := strings.TrimPrefix(strings.TrimPrefix(fields[2], "tcp:"), "udp:")
+			if host, _, err := net.SplitHostPort(raw); err == nil {
+				raw = host
+			}
+			ip := strings.Trim(raw, "[]")
+			if ip == "" || isLoopbackIP(ip) {
+				continue
+			}
+			idKey := IPToIdentityKey(ip)
+			if activeByID[email] == nil {
+				activeByID[email] = make(map[string]map[string]struct{})
+			}
+			if activeByID[email][idKey] == nil {
+				activeByID[email][idKey] = make(map[string]struct{})
+			}
+			activeByID[email][idKey][ip] = struct{}{}
+		}
+	}
+
+	names := make([]string, 0, len(activeByID))
+	for u := range activeByID {
+		names = append(names, u)
+	}
+	sort.Strings(names)
+
+	out := make([]XrayUserLogin, 0, len(names))
+	for _, u := range names {
+		idKeys := make([]string, 0, len(activeByID[u]))
+		for k := range activeByID[u] {
+			idKeys = append(idKeys, k)
+		}
+		sort.Strings(idKeys)
+
+		groups := make([]XrayIPGroup, 0, len(idKeys))
+		rawTotal := 0
+		for _, k := range idKeys {
+			ips := make([]string, 0, len(activeByID[u][k]))
+			for ip := range activeByID[u][k] {
+				ips = append(ips, ip)
+			}
+			sort.Strings(ips)
+			rawTotal += len(ips)
+			groups = append(groups, XrayIPGroup{Prefix: k, IPs: ips})
+		}
+		limStr := readTrimmed(filepath.Join(protoIPLimitDir(p), u), "-")
+		lim, _ := strconv.Atoi(limStr)
+		out = append(out, XrayUserLogin{
+			Username: u,
+			Limit:    lim,
+			LimitStr: limStr,
+			Groups:   groups,
+			RawTotal: rawTotal,
+		})
+	}
+	return out
+}
+
 func CheckXrayLoginsFromLog(logPath string, users []string, p Protocol) string {
 	userSet := make(map[string]struct{}, len(users))
 	for _, u := range users {

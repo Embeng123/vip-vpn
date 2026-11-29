@@ -31,6 +31,7 @@ const (
 	viewPickUser
 	viewConfirm
 	viewLoading
+	viewReport
 )
 
 type pickAction int
@@ -85,7 +86,10 @@ type opResultMsg struct {
 	body   string
 	notice string
 	isErr  bool
-	back   viewID
+	back         viewID
+	inTUI        bool
+	isXrayLogins bool
+	xrayLogins   []accounts.XrayUserLogin
 }
 
 type Model struct {
@@ -119,6 +123,15 @@ type Model struct {
 	loadLabel string
 	loadFrame int
 	loadSeq   int
+
+	rTitle   string
+	rLines   []string
+	rOffset  int
+	rBack       viewID
+	rRefresh    func(m *Model) tea.Cmd
+	rIsXray     bool
+	rXrayLogins []accounts.XrayUserLogin
+	rDetail     bool
 }
 
 var (
@@ -303,7 +316,7 @@ func (m *Model) itemsForCurrentView() []menuItem {
 				{Key: "a", Label: "Unlock Account", Run: openPicker(pickUnlock)},
 				{Key: "b", Label: "Account Config", Run: openPicker(pickDetail)},
 				{Key: "c", Label: "Autokill", Run: goView(viewAutokill)},
-				{Key: "d", Label: "Multi Login Check", Run: runReport("MULTI LOGIN CHECK", sysops.MultiLoginSSH, viewProtoMenu)},
+				{Key: "d", Label: "Multi Login Check", Run: runTUIReport("MULTI LOGIN CHECK", sysops.MultiLoginSSH, viewProtoMenu)},
 				{Key: "0", Label: "Back", Run: goView(viewDashboard)},
 			}
 		}
@@ -586,18 +599,28 @@ func runCheckLogins() func(m *Model) tea.Cmd {
 		proto := m.proto
 		accs := m.currentAccounts()
 		title := strings.ToUpper(string(proto)) + " ACTIVE LOGINS"
+		m.rRefresh = runCheckLogins()
 		return m.startAsync("Checking active logins...", viewProtoMenu, func() opResultMsg {
-			var body string
 			if proto == accounts.ProtoSSH {
-				body = accounts.CheckSSHLogins()
-			} else {
-				names := make([]string, 0, len(accs))
-				for _, a := range accs {
-					names = append(names, a.Username)
-				}
-				body = accounts.CheckXrayLoginsFromLog(accounts.XrayAccessLog, names, proto)
+				return opResultMsg{title: title, body: accounts.CheckSSHLogins(), inTUI: true}
 			}
-			return opResultMsg{title: title, body: body}
+			names := make([]string, 0, len(accs))
+			for _, a := range accs {
+				names = append(names, a.Username)
+			}
+			entries := accounts.CollectXrayLoginsFromLog(accounts.XrayAccessLog, names, proto)
+			return opResultMsg{title: title, inTUI: true, isXrayLogins: true, xrayLogins: entries}
+		})
+	}
+}
+
+func runTUIReport(title string, fn func() string, back viewID) func(m *Model) tea.Cmd {
+	return func(m *Model) tea.Cmd {
+		label := "Running " + strings.ToLower(title) + "..."
+		m.rRefresh = runTUIReport(title, fn, back)
+		return m.startAsync(label, back, func() opResultMsg {
+			body := fn()
+			return opResultMsg{title: title, body: body, inTUI: true}
 		})
 	}
 }
@@ -798,8 +821,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.snap = sysinfo.Collect()
-		m.view = msg.back
 		m.cursor = 0
+		if msg.inTUI && (msg.body != "" || msg.isXrayLogins) {
+			m.rTitle = msg.title
+			m.rIsXray = msg.isXrayLogins
+			m.rXrayLogins = msg.xrayLogins
+			if !msg.isXrayLogins {
+				m.rLines = strings.Split(strings.TrimRight(msg.body, "\n"), "\n")
+			}
+			m.rOffset = 0
+			m.rBack = msg.back
+			m.view = viewReport
+			return m, nil
+		}
+		m.view = msg.back
 		if msg.body != "" {
 			return m, showInTerminal(msg.title, msg.body)
 		}
@@ -814,6 +849,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if m.view == viewLoading {
 			return m, nil
+		}
+		if m.view == viewReport {
+			return m.updateReport(msg)
 		}
 		if m.view == viewConfirm {
 			return m.updateConfirm(msg)
@@ -885,6 +923,192 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *Model) reportVisibleRows() int {
+	rows := m.height - 11
+	if m.height <= 0 {
+		return 18
+	}
+	if rows < 6 {
+		return 6
+	}
+	return rows
+}
+
+func wrapToWidth(s string, maxW int) []string {
+	if maxW < 8 || len(s) <= maxW {
+		return []string{s}
+	}
+	var out []string
+	for len(s) > maxW {
+		out = append(out, s[:maxW])
+		s = s[maxW:]
+	}
+	if len(s) > 0 {
+		out = append(out, s)
+	}
+	return out
+}
+
+func (m *Model) buildXrayTableLines(w int) []string {
+	if len(m.rXrayLogins) == 0 {
+		return []string{mutedStyle.Render("No active sessions.")}
+	}
+	// Dynamic column widths based on terminal width `w`
+	userW := 8
+	for _, e := range m.rXrayLogins {
+		if len(e.Username) > userW {
+			userW = len(e.Username)
+		}
+	}
+	if userW > 14 {
+		userW = 14
+	}
+	limW := 6
+	ipW := w - 2 - userW - 2 - limW - 2
+	if ipW < 18 {
+		ipW = 18
+	}
+
+	padUser := strings.Repeat(" ", userW)
+	padLim := strings.Repeat(" ", limW)
+	leftBlank := padUser + "  " + padLim + "  "
+
+	lines := make([]string, 0, len(m.rXrayLogins)*2+3)
+	lines = append(lines, labelStyle.Render("Active Users")+mutedStyle.Render(" : ")+valStyle.Render(strconv.Itoa(len(m.rXrayLogins))))
+	lines = append(lines, "")
+	hdr := fmt.Sprintf("%-*s  %-*s  %s", userW, "User", limW, "Limit", "IP Group")
+	lines = append(lines, titleStyle.Render(hdr))
+	lines = append(lines, subRuleStyle.Render(strings.Repeat("─", w-2)))
+
+	for _, e := range m.rXrayLogins {
+		uname := e.Username
+		if len(uname) > userW {
+			uname = uname[:userW-1] + "…"
+		}
+		limTxt := fmt.Sprintf("%d/%s", len(e.Groups), e.LimitStr)
+		limStyled := okStyle.Render(fmt.Sprintf("%-*s", limW, limTxt))
+		if e.Limit > 0 && len(e.Groups) > e.Limit {
+			limStyled = errStyle.Render(fmt.Sprintf("%-*s", limW, limTxt))
+		} else if e.LimitStr == "-" {
+			limStyled = mutedStyle.Render(fmt.Sprintf("%-*s", limW, limTxt))
+		}
+		userStyled := valStyle.Render(fmt.Sprintf("%-*s", userW, uname))
+
+		firstRow := true
+		for _, g := range e.Groups {
+			cntSuffix := fmt.Sprintf(" (%d)", len(g.IPs))
+			chunks := wrapToWidth(g.Prefix+cntSuffix, ipW)
+			for ci, ch := range chunks {
+				var rightCell string
+				if ci == len(chunks)-1 && strings.HasSuffix(ch, cntSuffix) {
+					base := strings.TrimSuffix(ch, cntSuffix)
+					rightCell = accStyle.Render(base) + mutedStyle.Render(cntSuffix)
+				} else {
+					rightCell = accStyle.Render(ch)
+				}
+				if firstRow {
+					lines = append(lines, userStyled+"  "+limStyled+"  "+rightCell)
+					firstRow = false
+				} else {
+					lines = append(lines, leftBlank+rightCell)
+				}
+			}
+			if m.rDetail {
+				for _, ip := range g.IPs {
+					for ri, rch := range wrapToWidth(ip, ipW-2) {
+						prefix := "· "
+						if ri > 0 {
+							prefix = "  "
+						}
+						lines = append(lines, leftBlank+mutedStyle.Render(prefix)+textStyle.Render(rch))
+					}
+				}
+			}
+		}
+	}
+	return lines
+}
+
+func (m *Model) activeReportTotal() int {
+	if m.rIsXray {
+		return len(m.buildXrayTableLines(m.panelW()))
+	}
+	return len(m.rLines)
+}
+
+func (m *Model) updateReport(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	vis := m.reportVisibleRows()
+	maxOff := m.activeReportTotal() - vis
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	switch msg.String() {
+	case "esc", "ctrl+c", "q":
+		m.view = m.rBack
+		m.cursor = 0
+		m.notice = ""
+		return m, nil
+	case "d":
+		if m.rIsXray {
+			m.rDetail = !m.rDetail
+			m.rOffset = 0
+		}
+		return m, nil
+	case "r":
+		if m.rRefresh != nil {
+			return m, m.rRefresh(m)
+		}
+	case "up", "k":
+		if m.rOffset > 0 {
+			m.rOffset--
+		}
+	case "down", "j":
+		if m.rOffset < maxOff {
+			m.rOffset++
+		}
+	case "pgup":
+		m.rOffset -= vis
+		if m.rOffset < 0 {
+			m.rOffset = 0
+		}
+	case "pgdown":
+		m.rOffset += vis
+		if m.rOffset > maxOff {
+			m.rOffset = maxOff
+		}
+	case "home", "g":
+		m.rOffset = 0
+	case "end", "G":
+		m.rOffset = maxOff
+	}
+	return m, nil
+}
+
+func styleTUILine(raw string, w int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "──") {
+		return subRuleStyle.Render(strings.Repeat("─", w))
+	}
+	if colonIdx := strings.Index(raw, " : "); colonIdx > 0 {
+		k := raw[:colonIdx]
+		v := raw[colonIdx+3:]
+		return labelStyle.Render(k) + mutedStyle.Render(" : ") + textStyle.Render(v)
+	}
+	if strings.Contains(trimmed, "/20") || strings.Contains(trimmed, "/56") {
+		return accStyle.Render(raw)
+	}
+	if strings.HasPrefix(trimmed, "PID ") || strings.HasPrefix(trimmed, "DROPBEAR ") || strings.HasPrefix(trimmed, "OPENSSH ") {
+		return titleStyle.Render(raw)
+	}
+	if strings.Contains(trimmed, "ID  •") || strings.Contains(trimmed, "/ ID") {
+		return valStyle.Render(raw)
+	}
+	return textStyle.Render(raw)
 }
 
 func (m *Model) updateConfirm(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -1452,6 +1676,56 @@ func (m *Model) View() string {
 		b.WriteString("  " + warnStyle.Render(m.cPrompt) + "\n\n")
 		b.WriteString(m.mainLine() + "\n")
 		b.WriteString("  " + errStyle.Render("[y] Confirm") + mutedStyle.Render("  •  [n / Esc] Cancel") + "\n")
+		return b.String()
+	}
+
+	if m.view == viewReport {
+		b.WriteString("\n  " + titleStyle.Render(m.rTitle) + "\n")
+		b.WriteString(m.thinLine() + "\n")
+		var rendered []string
+		if m.rIsXray {
+			rendered = m.buildXrayTableLines(w)
+		} else {
+			rendered = make([]string, len(m.rLines))
+			for i, ln := range m.rLines {
+				rendered[i] = styleTUILine(ln, w)
+			}
+		}
+		total := len(rendered)
+		vis := m.reportVisibleRows()
+		if m.rOffset > total-vis {
+			m.rOffset = total - vis
+		}
+		if m.rOffset < 0 {
+			m.rOffset = 0
+		}
+		end := m.rOffset + vis
+		if end > total {
+			end = total
+		}
+		if m.rOffset > 0 {
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▲ %d more above", m.rOffset)) + "\n")
+		}
+		for i := m.rOffset; i < end; i++ {
+			b.WriteString("  " + rendered[i] + "\n")
+		}
+		if end < total {
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  ▼ %d more below", total-end)) + "\n")
+		}
+		b.WriteString(m.mainLine() + "\n")
+		startNum := 0
+		if total > 0 {
+			startNum = m.rOffset + 1
+		}
+		if m.rIsXray {
+			dLabel := "d Detail"
+			if m.rDetail {
+				dLabel = "d Compact"
+			}
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  ↑/↓ Scroll  •  %s  •  r Refresh  •  Esc Back", startNum, end, total, dLabel)) + "\n")
+		} else {
+			b.WriteString(mutedStyle.Render(fmt.Sprintf("  %d-%d of %d  •  ↑/↓ Scroll  •  r Refresh  •  Esc Back", startNum, end, total)) + "\n")
+		}
 		return b.String()
 	}
 
