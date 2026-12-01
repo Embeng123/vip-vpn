@@ -36,9 +36,84 @@ const (
 )
 
 var validUserRe = regexp.MustCompile(`^[A-Za-z0-9]{1,32}$`)
+var validUUIDRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+func ValidateCustomUUID(p Protocol, raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if p == ProtoTrojan {
+		if strings.ContainsAny(s, " \t\r\n\"\\") {
+			return "", fmt.Errorf("password/UUID cannot contain spaces or quotes")
+		}
+		return s, nil
+	}
+	s = strings.ToLower(s)
+	if !validUUIDRe.MatchString(s) {
+		return "", fmt.Errorf("invalid UUID (use xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)")
+	}
+	return s, nil
+}
 
 func NormalizeUsername(u string) string {
 	return strings.ToLower(strings.TrimSpace(u))
+}
+
+
+func UsernameExistsError(p Protocol, rawUser string) error {
+	u := NormalizeUsername(rawUser)
+	if u == "" {
+		return nil
+	}
+	if p == ProtoSSH {
+		if b, err := os.ReadFile("/etc/passwd"); err == nil {
+			prefix := u + ":"
+			for _, ln := range strings.Split(string(b), "\n") {
+				if strings.HasPrefix(ln, prefix) {
+					return fmt.Errorf("username %q already exists in ssh", u)
+				}
+			}
+		}
+		if b, err := os.ReadFile(SSHDBPath); err == nil {
+			for _, ln := range strings.Split(string(b), "\n") {
+				f := strings.Fields(ln)
+				if len(f) >= 2 && f[0] == "#ssh#" && f[1] == u {
+					return fmt.Errorf("username %q already exists in ssh", u)
+				}
+			}
+		}
+		return nil
+	}
+
+	if raw, err := os.ReadFile(XrayConfigPath); err == nil {
+		for _, ln := range strings.Split(string(raw), "\n") {
+			trimmed := strings.TrimSpace(ln)
+			var foundProto string
+			switch {
+			case strings.HasPrefix(trimmed, "### "):
+				foundProto = "vmess"
+			case strings.HasPrefix(trimmed, "#& "):
+				foundProto = "vless"
+			case strings.HasPrefix(trimmed, "#! "):
+				foundProto = "trojan"
+			default:
+				continue
+			}
+			f := strings.Fields(trimmed)
+			if len(f) >= 2 && f[1] == u {
+				return fmt.Errorf("username %q already exists in %s", u, foundProto)
+			}
+		}
+	}
+	for _, xp := range []Protocol{ProtoVMess, ProtoVLESS, ProtoTrojan} {
+		for _, locked := range ListLockedXrayUsers(xp) {
+			if locked == u {
+				return fmt.Errorf("username %q already exists (locked in %s)", u, xp)
+			}
+		}
+	}
+	return nil
 }
 
 func ValidateUsername(u string) error {
@@ -262,6 +337,7 @@ func sendTelegram(htmlText string) {
 type XrayCreateParams struct {
 	Proto    Protocol
 	Username string
+	UUID     string
 	Days     int
 	QuotaGB  int
 	IPLimit  int
@@ -352,20 +428,35 @@ func AddXrayAccountToFile(configPath string, params XrayCreateParams) (uuid, exp
 	content := string(raw)
 	marker := protoMarker(params.Proto)
 
-	// Check duplicate username
 	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, marker+" ") {
-			f := strings.Fields(trimmed)
-			if len(f) >= 2 && f[1] == params.Username {
-				return "", "", fmt.Errorf("username %q already exists in %s", params.Username, params.Proto)
-			}
+		var foundProto string
+		switch {
+		case strings.HasPrefix(trimmed, "### "):
+			foundProto = "vmess"
+		case strings.HasPrefix(trimmed, "#& "):
+			foundProto = "vless"
+		case strings.HasPrefix(trimmed, "#! "):
+			foundProto = "trojan"
+		default:
+			continue
+		}
+		f := strings.Fields(trimmed)
+		if len(f) >= 2 && f[1] == params.Username {
+			return "", "", fmt.Errorf("username %q already exists in %s", params.Username, foundProto)
 		}
 	}
 
-	uuid, err = NewUUIDv4()
-	if err != nil {
-		return "", "", err
+	if strings.TrimSpace(params.UUID) != "" {
+		uuid, err = ValidateCustomUUID(params.Proto, params.UUID)
+		if err != nil {
+			return "", "", err
+		}
+	} else {
+		uuid, err = NewUUIDv4()
+		if err != nil {
+			return "", "", err
+		}
 	}
 	exp = time.Now().AddDate(0, 0, params.Days).Format("2006-01-02")
 
@@ -416,6 +507,9 @@ func AddXrayAccountToFile(configPath string, params XrayCreateParams) (uuid, exp
 
 func CreateXrayAccount(params XrayCreateParams) (string, error) {
 	params.Username = NormalizeUsername(params.Username)
+	if err := UsernameExistsError(params.Proto, params.Username); err != nil {
+		return "", err
+	}
 	uuid, exp, err := AddXrayAccountToFile(XrayConfigPath, params)
 	if err != nil {
 		return "", err

@@ -169,3 +169,19 @@ func TestIPToIdentityKey(t *testing.T) {
 		t.Fatalf("expected 2001:db8:abcd:1200::/56, got %q", got)
 	}
 }
+
+
+func TestValidateCustomUUID(t *testing.T) {
+	if got, err := ValidateCustomUUID(ProtoVLESS, ""); err != nil || got != "" {
+		t.Fatalf("empty UUID should be allowed (auto), got %q %v", got, err)
+	}
+	if got, err := ValidateCustomUUID(ProtoVMess, "550E8400-E29B-41D4-A716-446655440000"); err != nil || got != "550e8400-e29b-41d4-a716-446655440000" {
+		t.Fatalf("valid UUID failed: %q %v", got, err)
+	}
+	if _, err := ValidateCustomUUID(ProtoVLESS, "not-a-uuid"); err == nil {
+		t.Fatalf("expected error for invalid VLESS UUID")
+	}
+	if got, err := ValidateCustomUUID(ProtoTrojan, "MyCustomPass123"); err != nil || got != "MyCustomPass123" {
+		t.Fatalf("valid Trojan custom password failed: %q %v", got, err)
+	}
+}

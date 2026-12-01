@@ -519,8 +519,13 @@ func startCreateForm() func(m *Model) tea.Cmd {
 		} else {
 			m.fMode = formCreateXray
 			m.fTitle = "CREATE " + strings.ToUpper(string(m.proto)) + " ACCOUNT"
+			uuidLabel := "UUID         "
+			if m.proto == accounts.ProtoTrojan {
+				uuidLabel = "Password/UUID"
+			}
 			m.fFields = []formField{
 				{Label: "Username     ", Value: "", Placeholder: "letters & numbers", AlnumOnly: true},
+				{Label: uuidLabel, Value: "", Placeholder: "blank = auto UUID"},
 				{Label: "IP Limit     ", Value: "", Placeholder: "2", Numeric: true},
 				{Label: "Quota GB     ", Value: "", Placeholder: "100", Numeric: true},
 				{Label: "Days Active  ", Value: "", Placeholder: "30", Numeric: true},
@@ -1240,7 +1245,10 @@ func (m *Model) validateFormField(idx int) error {
 	case formCreateSSH:
 		switch idx {
 		case 0:
-			return accounts.ValidateUsername(v)
+			if err := accounts.ValidateUsername(v); err != nil {
+				return err
+			}
+			return accounts.UsernameExistsError(accounts.ProtoSSH, v)
 		case 1:
 			if strings.ContainsAny(m.fFields[idx].Value, " \t\r\n") {
 				return fmt.Errorf("password cannot contain spaces")
@@ -1256,14 +1264,20 @@ func (m *Model) validateFormField(idx int) error {
 	case formCreateXray:
 		switch idx {
 		case 0:
-			return accounts.ValidateUsername(v)
+			if err := accounts.ValidateUsername(v); err != nil {
+				return err
+			}
+			return accounts.UsernameExistsError(m.proto, v)
 		case 1:
-			_, err := parseRequiredInt(v, "IP limit", 0)
+			_, err := accounts.ValidateCustomUUID(m.proto, v)
 			return err
 		case 2:
-			_, err := parseRequiredInt(v, "Quota GB", 0)
+			_, err := parseRequiredInt(v, "IP limit", 0)
 			return err
 		case 3:
+			_, err := parseRequiredInt(v, "Quota GB", 0)
+			return err
+		case 4:
 			_, err := parseRequiredInt(v, "Active days", 1)
 			return err
 		}
@@ -1359,14 +1373,18 @@ func (m *Model) submitForm() (tea.Model, tea.Cmd) {
 		if err := accounts.ValidateUsername(user); err != nil {
 			return m, m.setNotice(errStyle.Render(err.Error()))
 		}
-		ipLim, _ := strconv.Atoi(m.fFields[1].Value)
-		quotaGB, _ := strconv.Atoi(m.fFields[2].Value)
-		days, _ := strconv.Atoi(m.fFields[3].Value)
+		customUUID, err := accounts.ValidateCustomUUID(m.proto, m.fFields[1].Value)
+		if err != nil {
+			return m, m.setNotice(errStyle.Render(err.Error()))
+		}
+		ipLim, _ := strconv.Atoi(strings.TrimSpace(m.fFields[2].Value))
+		quotaGB, _ := strconv.Atoi(strings.TrimSpace(m.fFields[3].Value))
+		days, _ := strconv.Atoi(strings.TrimSpace(m.fFields[4].Value))
 		proto := m.proto
 		pUpper := strings.ToUpper(string(proto))
 		return m, m.startAsync(fmt.Sprintf("Creating %s account %s...", pUpper, user), viewProtoMenu, func() opResultMsg {
 			detail, err := accounts.CreateXrayAccount(accounts.XrayCreateParams{
-				Proto: proto, Username: user, Days: days, QuotaGB: quotaGB, IPLimit: ipLim,
+				Proto: proto, Username: user, UUID: customUUID, Days: days, QuotaGB: quotaGB, IPLimit: ipLim,
 			})
 			if err != nil {
 				return opResultMsg{notice: err.Error(), isErr: true}
