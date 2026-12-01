@@ -1269,8 +1269,7 @@ func (m *Model) validateFormField(idx int) error {
 			}
 			return accounts.UsernameExistsError(m.proto, v)
 		case 1:
-			_, err := accounts.ValidateCustomUUID(m.proto, v)
-			return err
+			return accounts.UUIDExistsError(m.proto, v)
 		case 2:
 			_, err := parseRequiredInt(v, "IP limit", 0)
 			return err

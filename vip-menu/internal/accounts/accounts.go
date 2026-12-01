@@ -56,6 +56,37 @@ func ValidateCustomUUID(p Protocol, raw string) (string, error) {
 	return s, nil
 }
 
+
+func UUIDExistsError(p Protocol, raw string) error {
+	val, err := ValidateCustomUUID(p, raw)
+	if err != nil || val == "" {
+		return err
+	}
+	idNeedle := fmt.Sprintf(`"id":"%s"`, val)
+	passNeedle := fmt.Sprintf(`"password":"%s"`, val)
+	if b, err := os.ReadFile(XrayConfigPath); err == nil {
+		text := strings.ToLower(string(b))
+		if p == ProtoTrojan {
+			if strings.Contains(string(b), passNeedle) {
+				return fmt.Errorf("password/UUID already exists in trojan")
+			}
+		} else if strings.Contains(text, strings.ToLower(idNeedle)) || strings.Contains(string(b), passNeedle) {
+			return fmt.Errorf("UUID %q already exists", val)
+		}
+	}
+	for _, xp := range []Protocol{ProtoVMess, ProtoVLESS, ProtoTrojan} {
+		if b, err := os.ReadFile(protoDBPath(xp)); err == nil {
+			for _, ln := range strings.Split(string(b), "\n") {
+				f := strings.Fields(ln)
+				if len(f) >= 4 && strings.EqualFold(f[3], val) {
+					return fmt.Errorf("UUID already exists in %s (%s)", xp, f[1])
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func NormalizeUsername(u string) string {
 	return strings.ToLower(strings.TrimSpace(u))
 }
@@ -451,6 +482,10 @@ func AddXrayAccountToFile(configPath string, params XrayCreateParams) (uuid, exp
 		uuid, err = ValidateCustomUUID(params.Proto, params.UUID)
 		if err != nil {
 			return "", "", err
+		}
+		if strings.Contains(strings.ToLower(content), fmt.Sprintf(`"id":"%s"`, strings.ToLower(uuid))) ||
+			strings.Contains(content, fmt.Sprintf(`"password":"%s"`, uuid)) {
+			return "", "", fmt.Errorf("UUID %q already exists", uuid)
 		}
 	} else {
 		uuid, err = NewUUIDv4()
