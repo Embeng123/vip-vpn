@@ -2041,9 +2041,9 @@ func (m *Model) renderDashboard() string {
 }
 
 var (
-	// Exact xterm-256 neutral dark gray (#262626 = 235) prevents green/purple quantization cast
-	shimmerBoxBg = lipgloss.Color("#262626")
-	shimmerFgHex = []string{"#FFFFFF", "#EEEEEE", "#DADADA", "#BCBCBC", "#9E9E9E"}
+	// Exact xterm-256 neutral medium-dark gray (#3A3A3A = 237), clearly visible without green/purple cast
+	shimmerBoxBg = lipgloss.Color("#3A3A3A")
+	shimmerFgHex = []string{"#FFFFFF", "#EEEEEE", "#DADADA", "#C6C6C6", "#A8A8A8"}
 )
 
 func renderShimmerBox(text string, width, frame int) string {
@@ -2054,16 +2054,9 @@ func renderShimmerBox(text string, width, frame int) string {
 	for len(runes) < width {
 		runes = append(runes, ' ')
 	}
-	maxPos := len(runes) - 1
-	if maxPos < 1 {
-		maxPos = 1
-	}
-	cycle := maxPos * 2
-	step := frame % cycle
-	crest := step
-	if step > maxPos {
-		crest = cycle - step
-	}
+	// One-way left-to-right sweep with a short natural pause
+	period := len(runes) + 8
+	crest := (frame % period) - 3
 	var b strings.Builder
 	for i, r := range runes {
 		dist := i - crest
