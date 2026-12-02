@@ -2041,9 +2041,9 @@ func (m *Model) renderDashboard() string {
 }
 
 var (
-	// Visible dim slate box (#26303D) with continuous soft metallic sheen wave (#4B637E crest)
-	shimmerBgHex = []string{"#4B637E", "#425870", "#394C61", "#314153", "#2B3848", "#26303D"}
-	shimmerFgHex = []string{"#FFFFFF", "#F1F5F9", "#E2E8F0", "#CBD5E1", "#B6C2CF", "#A3B1C2"}
+	// Exact xterm-256 neutral dark gray (#262626 = 235) prevents green/purple quantization cast
+	shimmerBoxBg = lipgloss.Color("#262626")
+	shimmerFgHex = []string{"#FFFFFF", "#EEEEEE", "#DADADA", "#BCBCBC", "#9E9E9E"}
 )
 
 func renderShimmerBox(text string, width, frame int) string {
@@ -2054,7 +2054,6 @@ func renderShimmerBox(text string, width, frame int) string {
 	for len(runes) < width {
 		runes = append(runes, ' ')
 	}
-	// Smooth continuous back-and-forth wave without dead pauses
 	maxPos := len(runes) - 1
 	if maxPos < 1 {
 		maxPos = 1
@@ -2072,13 +2071,13 @@ func renderShimmerBox(text string, width, frame int) string {
 			dist = -dist
 		}
 		idx := dist
-		if idx >= len(shimmerBgHex) {
-			idx = len(shimmerBgHex) - 1
+		if idx >= len(shimmerFgHex) {
+			idx = len(shimmerFgHex) - 1
 		}
 		st := lipgloss.NewStyle().
-			Bold(idx <= 2).
+			Bold(idx <= 1).
 			Foreground(lipgloss.Color(shimmerFgHex[idx])).
-			Background(lipgloss.Color(shimmerBgHex[idx]))
+			Background(shimmerBoxBg)
 		b.WriteString(st.Render(string(r)))
 	}
 	return b.String()
