@@ -2041,9 +2041,9 @@ func (m *Model) renderDashboard() string {
 }
 
 var (
-	// Dim slate-silver base (#1E2631) with a soft neutral metallic sheen wave (zero purple cast)
-	shimmerBgHex = []string{"#41556B", "#37485B", "#2E3D4D", "#26323F", "#212A36", "#1E2631"}
-	shimmerFgHex = []string{"#FFFFFF", "#F1F5F9", "#E2E8F0", "#CBD5E1", "#B0BEC5", "#94A3B8"}
+	// Visible dim slate box (#26303D) with continuous soft metallic sheen wave (#4B637E crest)
+	shimmerBgHex = []string{"#4B637E", "#425870", "#394C61", "#314153", "#2B3848", "#26303D"}
+	shimmerFgHex = []string{"#FFFFFF", "#F1F5F9", "#E2E8F0", "#CBD5E1", "#B6C2CF", "#A3B1C2"}
 )
 
 func renderShimmerBox(text string, width, frame int) string {
@@ -2054,8 +2054,17 @@ func renderShimmerBox(text string, width, frame int) string {
 	for len(runes) < width {
 		runes = append(runes, ' ')
 	}
-	period := len(runes) + 16
-	crest := (frame % period) - 6
+	// Smooth continuous back-and-forth wave without dead pauses
+	maxPos := len(runes) - 1
+	if maxPos < 1 {
+		maxPos = 1
+	}
+	cycle := maxPos * 2
+	step := frame % cycle
+	crest := step
+	if step > maxPos {
+		crest = cycle - step
+	}
 	var b strings.Builder
 	for i, r := range runes {
 		dist := i - crest
