@@ -81,6 +81,7 @@ type menuItem struct {
 type execFinishedMsg struct{ err error }
 type clearNoticeMsg struct{ seq int }
 type loadTickMsg struct{ seq int }
+type shimmerTickMsg struct{}
 type opResultMsg struct {
 	seq    int
 	title  string
@@ -133,6 +134,7 @@ type Model struct {
 	rIsXray     bool
 	rXrayLogins []accounts.XrayUserLogin
 	rDetail     bool
+	shimmerFrame int
 }
 
 var (
@@ -270,7 +272,13 @@ func NewModel(version string) *Model {
 	}
 }
 
-func (m *Model) Init() tea.Cmd { return nil }
+func shimmerTickCmd() tea.Cmd {
+	return tea.Tick(95*time.Millisecond, func(time.Time) tea.Msg {
+		return shimmerTickMsg{}
+	})
+}
+
+func (m *Model) Init() tea.Cmd { return shimmerTickCmd() }
 
 func (m *Model) currentAccounts() []sysinfo.Account {
 	switch m.proto {
@@ -843,6 +851,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.notice = ""
 		return m, nil
 
+	case shimmerTickMsg:
+		m.shimmerFrame++
+		return m, shimmerTickCmd()
+
 	case loadTickMsg:
 		if m.view == viewLoading && msg.seq == m.loadSeq {
 			m.loadFrame++
@@ -954,7 +966,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for idx, it := range items {
 				if strings.ToLower(it.Key) == key && it.Run != nil {
 					m.cursor = idx
-					return m, it.Run(m)
+					m.notice = ""
+					return m, nil
 				}
 			}
 		}
@@ -1871,7 +1884,7 @@ func (m *Model) View() string {
 				a := filtered[i]
 				row := fmt.Sprintf(" %2d. %-18s  %s", i+1, a.Username, a.Expired)
 				if i == m.cursor {
-					b.WriteString(selRowStyle.Width(w).Render("▸"+row) + "\n")
+					b.WriteString(renderShimmerBox("▸"+row, w, m.shimmerFrame) + "\n")
 				} else {
 					b.WriteString(textStyle.Render(" "+row) + "\n")
 				}
@@ -1941,13 +1954,13 @@ func (m *Model) View() string {
 	items := m.itemsForCurrentView()
 	for i, it := range items {
 		if i == m.cursor {
-			b.WriteString(selRowStyle.Width(w).Render(fmt.Sprintf(" ▸ %s  %s", it.Key, it.Label)) + "\n")
+			b.WriteString(renderShimmerBox(fmt.Sprintf(" ▸ %s  %s", it.Key, it.Label), w, m.shimmerFrame) + "\n")
 		} else {
 			b.WriteString(fmt.Sprintf("   %s  %s\n", warnStyle.Render(it.Key), textStyle.Render(it.Label)))
 		}
 	}
 	b.WriteString(m.mainLine() + "\n")
-	b.WriteString(mutedStyle.Render("  ↑/↓ Navigate  •  Enter Select  •  Esc Back") + "\n")
+	b.WriteString(mutedStyle.Render("  0-9/↑↓ Select  •  Enter Open  •  Esc Back") + "\n")
 	return b.String()
 }
 
@@ -2015,10 +2028,10 @@ func (m *Model) renderDashboard() string {
 		cellW = 19
 	}
 	for i := 0; i < half; i++ {
-		left := renderMenuCell(items[i], i == m.cursor, cellW)
+		left := renderMenuCell(items[i], i == m.cursor, cellW, m.shimmerFrame)
 		right := ""
 		if i+half < len(items) {
-			right = renderMenuCell(items[i+half], i+half == m.cursor, cellW)
+			right = renderMenuCell(items[i+half], i+half == m.cursor, cellW, m.shimmerFrame)
 		}
 		b.WriteString("  " + left + "  " + right + "\n")
 	}
@@ -2027,9 +2040,43 @@ func (m *Model) renderDashboard() string {
 	return b.String()
 }
 
-func renderMenuCell(it menuItem, selected bool, width int) string {
+var (
+	shimmerBgHex = []string{"#526A8C", "#475B78", "#3B4960", "#354459", "#334155"}
+	shimmerFgHex = []string{"#F8FAFC", "#E2E8F0", "#DBEAFE", "#CBD5E1", "#CBD5E1"}
+)
+
+func renderShimmerBox(text string, width, frame int) string {
+	runes := []rune(text)
+	if len(runes) > width && width > 1 {
+		runes = append(runes[:width-1], '…')
+	}
+	for len(runes) < width {
+		runes = append(runes, ' ')
+	}
+	span := len(runes) + 10
+	crest := (frame % span) - 5
+	var b strings.Builder
+	for i, r := range runes {
+		dist := i - crest
+		if dist < 0 {
+			dist = -dist
+		}
+		idx := dist
+		if idx >= len(shimmerBgHex) {
+			idx = len(shimmerBgHex) - 1
+		}
+		st := lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color(shimmerFgHex[idx])).
+			Background(lipgloss.Color(shimmerBgHex[idx]))
+		b.WriteString(st.Render(string(r)))
+	}
+	return b.String()
+}
+
+func renderMenuCell(it menuItem, selected bool, width, frame int) string {
 	if selected {
-		return selRowStyle.Width(width).Render(fmt.Sprintf("▸ %s  %s", it.Key, it.Label))
+		return renderShimmerBox(fmt.Sprintf("▸ %s  %s", it.Key, it.Label), width, frame)
 	}
 	plain := fmt.Sprintf("  %s  %s", it.Key, it.Label)
 	pad := width - len(plain)
