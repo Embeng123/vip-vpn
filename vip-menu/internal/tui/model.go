@@ -273,7 +273,7 @@ func NewModel(version string) *Model {
 }
 
 func shimmerTickCmd() tea.Cmd {
-	return tea.Tick(95*time.Millisecond, func(time.Time) tea.Msg {
+	return tea.Tick(55*time.Millisecond, func(time.Time) tea.Msg {
 		return shimmerTickMsg{}
 	})
 }
@@ -2040,10 +2040,12 @@ func (m *Model) renderDashboard() string {
 	return b.String()
 }
 
-var (
-	shimmerBgHex = []string{"#526A8C", "#475B78", "#3B4960", "#354459", "#334155"}
-	shimmerFgHex = []string{"#F8FAFC", "#E2E8F0", "#DBEAFE", "#CBD5E1", "#CBD5E1"}
-)
+var shimmerFgHex = []string{
+	"#FFFFFF", // peak sheen
+	"#E0F2FE", // soft sky highlight
+	"#CBD5E1", // mid slate
+	"#94A3B8", // calm slate base
+}
 
 func renderShimmerBox(text string, width, frame int) string {
 	runes := []rune(text)
@@ -2053,8 +2055,10 @@ func renderShimmerBox(text string, width, frame int) string {
 	for len(runes) < width {
 		runes = append(runes, ' ')
 	}
-	span := len(runes) + 10
-	crest := (frame % span) - 5
+	// Clean uniform calm-slate box background; only text carries the crisp sheen wave
+	bg := colorSubLine
+	period := len(runes) + 14
+	crest := (frame % period) - 5
 	var b strings.Builder
 	for i, r := range runes {
 		dist := i - crest
@@ -2062,13 +2066,13 @@ func renderShimmerBox(text string, width, frame int) string {
 			dist = -dist
 		}
 		idx := dist
-		if idx >= len(shimmerBgHex) {
-			idx = len(shimmerBgHex) - 1
+		if idx >= len(shimmerFgHex) {
+			idx = len(shimmerFgHex) - 1
 		}
 		st := lipgloss.NewStyle().
-			Bold(true).
+			Bold(idx <= 1).
 			Foreground(lipgloss.Color(shimmerFgHex[idx])).
-			Background(lipgloss.Color(shimmerBgHex[idx]))
+			Background(bg)
 		b.WriteString(st.Render(string(r)))
 	}
 	return b.String()
