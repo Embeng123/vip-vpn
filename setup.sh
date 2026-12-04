@@ -128,7 +128,7 @@ fi
 echo -e "\e[32mloading...\e[0m"
 clear
 # REPO    
-    REPO="https://raw.githubusercontent.com/azziz1601/vip/main/"
+    REPO="https://raw.githubusercontent.com/Embeng123/vip-vpn/main/"
 
 ####
 start=$(date +%s)
@@ -530,7 +530,7 @@ print_success "Password SSH"
 function udp_mini(){
 clear
 print_install "Memasang Service Limit Quota"
-wget raw.githubusercontent.com/azziz1601/vip/main/limit/limit.sh && chmod +x limit.sh && ./limit.sh
+wget "${REPO}limit/limit.sh" && chmod +x limit.sh && ./limit.sh
 
 cd
 wget -q -O /usr/bin/limit-ip "${REPO}limit/limit-ip"
@@ -649,14 +649,19 @@ print_install "Memasang modul SlowDNS Server (HTTP Custom)"
     mkdir -p /etc/xray /etc/slowdns /root/slowdns
     echo "$ns_dom" >/etc/xray/dns
 
-    my_ip=$(cat /root/.myip 2>/dev/null || curl -sS ipv4.icanhazip.com 2>/dev/null || echo "auto")
+    # SlowDNS butuh iptables untuk mode direct UDP 53 (aturan NOTRACK).
+    # Di Debian minimal iptables sering belum terpasang; pasang dulu kalau belum ada.
+    command -v iptables >/dev/null 2>&1 || apt-get install -y iptables
     # Hapus rule redirect lama 53->5300 agar SlowDNS bisa memakai UDP 53 langsung dengan NOTRACK
     iptables -t nat -D PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300 2>/dev/null || true
 
     if curl -fsSL "${REPO}limit/slowdns-linux-amd64.tar.gz" -o /tmp/slowdns.tar.gz || wget -q -O /tmp/slowdns.tar.gz "${REPO}limit/slowdns-linux-amd64.tar.gz"; then
         tar -xzf /tmp/slowdns.tar.gz -C /root/slowdns
         chmod +x /root/slowdns/slowdns /root/slowdns/install.sh
-        printf '%s\n%s\n%s\n%s\n' "$my_ip" "53" "$ns_dom" "127.0.0.1:143" | bash /root/slowdns/install.sh install | tee /root/install.log
+        # "auto" = ikat ke semua alamat lokal. IP publik JANGAN dipakai di sini:
+        # di VPS NAT (mis. Tencent Lighthouse) IP publik tidak menempel di interface
+        # lokal sehingga installer SlowDNS menolaknya; klien tetap konek via IP publik.
+        printf '%s\n%s\n%s\n%s\n' "auto" "53" "$ns_dom" "127.0.0.1:143" | bash /root/slowdns/install.sh install | tee /root/install.log
         if [[ -s /root/slowdns/server.pub ]]; then
             ln -sf /root/slowdns/server.pub /etc/slowdns/server.pub
         fi
@@ -942,6 +947,24 @@ function menu(){
         fi
     else
         rm -f /tmp/vip-menu.new
+    fi
+
+    # Fallback: kalau unduhan binary gagal (rilis upstream sudah tidak ada),
+    # build vip-menu dari source repo ini. Hanya jalan kalau binary masih belum
+    # terpasang dan source-nya ada (installer dijalankan dari clone repo).
+    # Kegagalan di sini tidak menggagalkan installer; menu tetap bisa dipasang manual.
+    if [[ ! -x /usr/local/bin/vip-menu ]]; then
+        local vip_src=""
+        for d in "./vip-menu" "$(dirname -- "$0")/vip-menu"; do
+            if [[ -f "$d/go.mod" ]]; then vip_src="$d"; break; fi
+        done
+        if [[ -n "$vip_src" ]]; then
+            command -v go >/dev/null 2>&1 || apt-get install -y golang-go
+            if (cd "$vip_src" && go mod tidy >/dev/null 2>&1 && go build -o /usr/local/bin/vip-menu .); then
+                chmod +x /usr/local/bin/vip-menu
+                ln -sf /usr/local/bin/vip-menu /usr/local/sbin/menu
+            fi
+        fi
     fi
 }
 
