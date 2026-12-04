@@ -668,10 +668,10 @@ func runUpdateClean() func(m *Model) tea.Cmd {
 		script := `printf "\033[3J\033[2J\033[H"
 printf "\033[1;38;2;241;245;249mSYSTEM UPDATE\033[0m\n\033[38;2;71;85;105m────────────────────────────────────────────────\033[0m\n"
 printf "\033[38;2;203;213;225mChecking latest release...\033[0m\n"
-SHA=$(curl -fsSL -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/azziz1601/vip/commits/main" 2>/dev/null | tr -dc 'a-fA-F0-9')
+SHA=$(curl -fsSL -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/Embeng123/vip-vpn/commits/main" 2>/dev/null | tr -dc 'a-fA-F0-9')
 REF="${SHA:-main}"
 printf "\033[38;2;203;213;225mApplying update...\033[0m\n"
-if curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/azziz1601/vip/${REF}/update.sh?t=$(date +%s)" -o /tmp/update.sh; then
+if curl -fsSL -H "Cache-Control: no-cache" "https://raw.githubusercontent.com/Embeng123/vip-vpn/${REF}/update.sh?t=$(date +%s)" -o /tmp/update.sh; then
   chmod +x /tmp/update.sh
   VIP_MENU_NESTED=1 bash /tmp/update.sh </dev/null >/dev/null 2>&1
   rm -f /tmp/update.sh

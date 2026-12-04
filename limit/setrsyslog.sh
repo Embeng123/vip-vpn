@@ -1,28 +1,6 @@
 #!/bin/bash
-MYIP=$(cat /usr/bin/.ipvps)
-    ALLOWED_IP=$(curl -sS "https://raw.githubusercontent.com/azziz1601/izinsc/main/ip" | grep "$MYIP" | awk '{print $4}')
-    if [[ "$MYIP" == "$ALLOWED_IP" ]]; then
-echo -e "\033[41;1m ⚠️       AKSES ACCEPTED         ⚠️ \033[0m"
-    else
-echo -e "\033[1;93m────────────────────────────────────────────\033[0m"
-echo -e "\033[41;1m ⚠️       AKSES DI TOLAK         ⚠️ \033[0m"
-echo -e "\033[1;93m────────────────────────────────────────────\033[0m"
-echo -e ""
-echo -e "        \033[91;1m❌ SCRIPT LOCKED ❌\033[0m"
-echo -e ""
-echo -e "  \033[0;33m🔒 Your VPS\033[0m $ipsaya \033[0;33mHas been Banned\033[0m"
-echo -e ""
-echo -e "  \033[91m⚠️  Masa Aktif Sudah Habis ⚠️\033[0m"
-echo -e "  \033[0;33m💡 Beli izin resmi hanya dari Admin!\033[0m"
-echo -e ""
-echo -e "  \033[92;1m📞 Contact Admin:\033[0m"
-echo -e "  \033[96m🌍 Telegram: https://nevpn.site\033[0m"
-echo -e "  \033[96m📱 WhatsApp: https://whatsapp.nevpn.site\033[0m"
-echo -e ""
-echo -e "\033[1;93m────────────────────────────────────────────\033[0m"
-rm -rf /root/*
-exit 1
-	fi
+# (Cek lisensi izinsc sudah dihapus: script ini tidak lagi memeriksa IP
+# ke daftar lisensi pihak ketiga.)
 
 # Fungsi untuk mendeteksi sistem operasi dan versinya
 detect_os() {
