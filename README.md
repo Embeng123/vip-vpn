@@ -1,14 +1,14 @@
 ### INSTALL SCRIPT 
-<pre><code>apt install -y && apt update -y && apt upgrade -y && apt install -y lolcat wget curl jq && gem install lolcat && wget -q https://raw.githubusercontent.com/azziz1601/vip/main/setup.sh && chmod +x setup.sh && ./setup.sh
+<pre><code>apt install -y && apt update -y && apt upgrade -y && apt install -y lolcat wget curl jq && gem install lolcat && wget -q https://raw.githubusercontent.com/Embeng123/vip-vpn/main/setup.sh && chmod +x setup.sh && ./setup.sh
 </code></pre>
 
 ### INSTALL SCRIPT (SCREEN)
-<pre><code>apt install -y && apt install curl jq wget screen build-essential -y && apt update -y && apt upgrade -y && apt install -y lolcat wget curl jq && gem install lolcat && wget -q https://raw.githubusercontent.com/azziz1601/vip/main/setup.sh && chmod +x setup.sh && screen -S install ./setup.sh
+<pre><code>apt install -y && apt install curl jq wget screen build-essential -y && apt update -y && apt upgrade -y && apt install -y lolcat wget curl jq && gem install lolcat && wget -q https://raw.githubusercontent.com/Embeng123/vip-vpn/main/setup.sh && chmod +x setup.sh && screen -S install ./setup.sh
 </code></pre>
 
 ### LINK UPDATE 
 ```bash
-wget -q https://raw.githubusercontent.com/azziz1601/vip/main/update.sh && chmod +x update.sh && ./update.sh
+wget -q https://raw.githubusercontent.com/Embeng123/vip-vpn/main/update.sh && chmod +x update.sh && ./update.sh
 ```
 
 ### RUST QUOTA DAEMON (`zevpn-limit`)
@@ -20,7 +20,7 @@ Keempat service bash lama (`limitvmess`, `limitvless`, `limittrojan`, `limitshad
    git push origin v0.2.0
    ```
 2. Saat `setup.sh` / `limit/limit.sh` dijalankan di VPS, skrip otomatis mengunduh binary terbaru dari:
-   `https://github.com/azziz1601/vip/releases/latest/download/zevpn-limit-linux-<arch>`
+   `https://github.com/Embeng123/vip-vpn/releases/latest/download/zevpn-limit-linux-<arch>`
    (jika nama repo GitHub berbeda, ubah `GITHUB_REPO` di `limit/limit.sh` dan `REPO` di `setup.sh`).
 
 ### TESTED ON OS 

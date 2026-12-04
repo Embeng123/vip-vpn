@@ -80,52 +80,9 @@ fi
 red='\e[1;31m'
 green='\e[0;32m'
 NC='\e[0m'
-#IZIN SCRIPT
-MYIP=$(curl -sS ipv4.icanhazip.com)
-echo -e "\e[32mloading...\e[0m"
-clear
-#IZIN SCRIPT
-MYIP=$(curl -sS ipv4.icanhazip.com)
-echo -e "\e[32mloading...\e[0m" 
-clear
-# Version sc
-clear
-#########################
-# USERNAME
-rm -f /usr/bin/user
-username=$(curl https://raw.githubusercontent.com/azziz1601/izinsc/main/ip | grep $MYIP | awk '{print $2}')
-echo "$username" >/usr/bin/user
-expx=$(curl https://raw.githubusercontent.com/azziz1601/izinsc/main/ip | grep $MYIP | awk '{print $3}')
-echo "$expx" >/usr/bin/e
-# DETAIL ORDER
-username=$(cat /usr/bin/user)
-oid=$(cat /usr/bin/ver 2>/dev/null)
-exp=$(cat /usr/bin/e)
-clear
-# CERTIFICATE STATUS
-d1=$(date -d "$valid" +%s)
-d2=$(date -d "$today" +%s)
-certifacate=$(((d1 - d2) / 86400))
-# VPS Information
-DATE=$(date +'%Y-%m-%d')
-datediff() {
-    d1=$(date -d "$1" +%s)
-    d2=$(date -d "$2" +%s)
-    echo -e "$COLOR1 $NC Expiry In   : $(( (d1 - d2) / 86400 )) Days"
-}
-mai="datediff "$Exp" "$DATE""
-
-# Status ExpiRED Active | Geo Project
-Info="(${green}Active${NC})"
-Error="(${RED}ExpiRED${NC})"
-today=`date -d "0 days" +"%Y-%m-%d"`
-Exp1=$(curl https://raw.githubusercontent.com/azziz1601/izinsc/main/ip | grep $MYIP | awk '{print $4}')
-if [[ $today < $Exp1 ]]; then
-sts="${Info}"
-else
-sts="${Error}"
-fi
-echo -e "\e[32mloading...\e[0m"
+# (Cek lisensi izinsc sudah dihapus: installer ini tidak lagi mengambil
+# username/masa aktif dari repo pihak ketiga dan tidak menetapkan hostname
+# dari daftar lisensi. Repo ini mandiri.)
 clear
 # REPO    
     REPO="https://raw.githubusercontent.com/Embeng123/vip-vpn/main/"
@@ -832,25 +789,33 @@ print_success "Fail2ban"
 function ins_epro(){
 clear
 print_install "Menginstall ePro WebSocket Proxy"
-    WS_ARCH="$(uname -m)"
-    WS_URL=""
-    case "$WS_ARCH" in
-        x86_64|amd64)  WS_URL="https://github.com/azziz1601/vip/releases/latest/download/ws-linux-amd64" ;;
-        aarch64|arm64) WS_URL="https://github.com/azziz1601/vip/releases/latest/download/ws-linux-arm64" ;;
-    esac
+    # ws: binary tidak lagi diunduh dari rilis (rilis upstream sudah tidak ada).
+    # Build dari source ws-rs/ yang sudah ada di repo ini (mirip fallback
+    # vip-menu). Hanya jalan kalau source-nya ada (installer dijalankan dari
+    # clone repo); kalau installer dijalankan standalone (wget setup.sh saja),
+    # fallback ini tidak bisa jalan dan ws harus dipasang manual.
+    # Kegagalan di sini tidak menggagalkan installer.
     WS_INSTALLED=0
-    if [[ -n "$WS_URL" ]]; then
-        if (curl -fsSL "$WS_URL" -o /tmp/ws.new || wget -q -O /tmp/ws.new "$WS_URL"); then
-            chmod +x /tmp/ws.new
-            if /tmp/ws.new --version 2>&1 | grep -q "ws-rs"; then
-                mv -f /tmp/ws.new /usr/bin/ws
-                WS_INSTALLED=1
+    if [[ -x /usr/bin/ws ]] && /usr/bin/ws --version 2>&1 | grep -q "ws-rs"; then
+        WS_INSTALLED=1
+    else
+        local ws_src=""
+        for d in "./ws-rs" "$(dirname -- "$0")/ws-rs"; do
+            if [[ -f "$d/Cargo.toml" ]]; then ws_src="$d"; break; fi
+        done
+        if [[ -n "$ws_src" ]]; then
+            command -v cargo >/dev/null 2>&1 || apt-get install -y cargo
+            if (cd "$ws_src" && cargo build --release >/dev/null 2>&1); then
+                cp -f "$ws_src/target/release/ws" /usr/bin/ws
+                chmod +x /usr/bin/ws
+                if /usr/bin/ws --version 2>&1 | grep -q "ws-rs"; then
+                    WS_INSTALLED=1
+                fi
             fi
         fi
-        rm -f /tmp/ws.new
     fi
     if [[ "$WS_INSTALLED" -eq 0 ]]; then
-        echo -e "[ERROR] Gagal mengunduh ws-rs dari GitHub Releases (${WS_URL})"
+        echo -e "[WARNING] ws-rs belum terpasang (source ws-rs/ tidak ditemukan; jalankan installer dari clone repo atau pasang /usr/bin/ws manual)"
     fi
     wget -O /usr/bin/tun.conf "${REPO}limit/tun.conf" >/dev/null 2>&1
     wget -O /etc/systemd/system/ws.service "${REPO}limit/ws.service" >/dev/null 2>&1
@@ -929,25 +894,8 @@ function menu(){
     rm -f /usr/local/sbin/{autobackup,backer,backup,menu-backup,restore}
     rm -rf /tmp/vip-menu /tmp/menu.zip
 
-    local m_arch m_url
-    m_arch="$(uname -m)"
-    case "$m_arch" in
-        x86_64|amd64)  m_url="https://github.com/azziz1601/vip/releases/latest/download/vip-menu-linux-amd64" ;;
-        aarch64|arm64) m_url="https://github.com/azziz1601/vip/releases/latest/download/vip-menu-linux-arm64" ;;
-        *) m_url="" ;;
-    esac
-    if [[ -n "$m_url" ]] && (curl -fsSL "$m_url" -o /tmp/vip-menu.new || wget -q -O /tmp/vip-menu.new "$m_url"); then
-        chmod +x /tmp/vip-menu.new
-        if /tmp/vip-menu.new --version 2>&1 | grep -q "vip-menu"; then
-            mv -f /tmp/vip-menu.new /usr/local/bin/vip-menu
-            rm -f /usr/local/sbin/menu-legacy /usr/local/sbin/menu-rollback /usr/local/sbin/menu-tui /etc/xray/.use-legacy-menu
-            ln -sf /usr/local/bin/vip-menu /usr/local/sbin/menu
-        else
-            rm -f /tmp/vip-menu.new
-        fi
-    else
-        rm -f /tmp/vip-menu.new
-    fi
+    # (Unduhan binary vip-menu dari rilis sudah dihapus: rilis upstream sudah
+    # tidak ada. vip-menu dibangun dari source repo ini di bawah ini.)
 
     # Fallback: kalau unduhan binary gagal (rilis upstream sudah tidak ada),
     # build vip-menu dari source repo ini. Hanya jalan kalau binary masih belum
@@ -1100,9 +1048,7 @@ rm -rf /root/*.sh
 rm -rf /root/LICENSE
 rm -rf /root/README.md
 rm -rf /root/domain
-#sudo hostnamectl set-hostname $user
 secs_to_human "$(($(date +%s) - ${start}))"
-sudo hostnamectl set-hostname $username
 echo -e "${green} Script Successfull Installed"
 echo ""
 read -p "$( echo -e "Press ${YELLOW}[ ${NC}${YELLOW}Enter${NC} ${YELLOW}]${NC} For Reboot") "
