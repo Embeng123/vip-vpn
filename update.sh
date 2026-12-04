@@ -2,7 +2,7 @@
 dateFromServer=$(curl -v --insecure --silent https://google.com/ 2>&1 | grep Date | sed -e 's/< Date: //')
 biji=`date +"%Y-%m-%d" -d "$dateFromServer"`
 red() { echo -e "\\033[32;1m${*}\\033[0m"; }
-GITHUB_REPO="${GITHUB_REPO:-azziz1601/vip}"
+GITHUB_REPO="${GITHUB_REPO:-Embeng123/vip-vpn}"
 if [[ -z "${VIP_REF:-}" ]]; then
     VIP_REF=$(curl -fsSL -H "Accept: application/vnd.github.sha" "https://api.github.com/repos/${GITHUB_REPO}/commits/main" 2>/dev/null || true)
 fi
@@ -41,18 +41,8 @@ update_udpgw_rust() {
         return 0
     fi
 
-    local udpgw_url=""
-    case "$(uname -m)" in
-        x86_64|amd64)
-            udpgw_url="https://github.com/azziz1601/badvpn-udpgw-rs/releases/download/v1.2.0/badvpn-udpgw-linux-amd64"
-            ;;
-        aarch64|arm64)
-            udpgw_url="https://github.com/azziz1601/badvpn-udpgw-rs/releases/download/v1.2.0/badvpn-udpgw-linux-arm64"
-            ;;
-        *)
-            return 0
-            ;;
-    esac
+    # Binary dari repo sendiri (limit/udp-mini, amd64).
+    local udpgw_url="https://raw.githubusercontent.com/Embeng123/vip-vpn/main/limit/udp-mini"
 
     mkdir -p /usr/local/kyt
     if (curl -fsSL "$udpgw_url" -o /tmp/udp-mini.new || wget -q -O /tmp/udp-mini.new "$udpgw_url"); then
@@ -68,6 +58,23 @@ update_udpgw_rust() {
     else
         rm -f /tmp/udp-mini.new
     fi
+    # Fallback: build dari source (fork sendiri) kalau binary gagal.
+    # Tidak lagi download dari repo author.
+    if ! ([[ -x /usr/local/kyt/udp-mini ]] && /usr/local/kyt/udp-mini --version 2>&1 | grep -q "badvpn-udpgw-rs"); then
+        command -v cargo >/dev/null 2>&1 || apt-get install -y cargo >/dev/null 2>&1
+        rm -rf /tmp/badvpn-udpgw-rs
+        if git clone -q https://github.com/Embeng123/badvpn-udpgw-rs.git /tmp/badvpn-udpgw-rs >/dev/null 2>&1; then
+            if (cd /tmp/badvpn-udpgw-rs && cargo build --release >/dev/null 2>&1); then
+                if [[ -x /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw ]] && /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw --version 2>&1 | grep -q "badvpn-udpgw-rs"; then
+                    systemctl stop udp-mini-1 udp-mini-2 udp-mini-3 >/dev/null 2>&1
+                    mv -f /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw /usr/local/kyt/udp-mini
+                    systemctl daemon-reload >/dev/null 2>&1
+                    systemctl restart udp-mini-1 udp-mini-2 udp-mini-3 >/dev/null 2>&1
+                fi
+            fi
+        fi
+        rm -rf /tmp/badvpn-udpgw-rs
+    fi
 }
 update_xray_lite_rust() {
     # Lewati otomatis jika xray-lite-rs sudah terpasang
@@ -78,10 +85,10 @@ update_xray_lite_rust() {
     local xray_url=""
     case "$(uname -m)" in
         x86_64|amd64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.1/xray-lite-linux-amd64"
+            xray_url="https://github.com/Embeng123/vip-vpn/releases/download/xray-lite-1.1.1/xray-lite-linux-amd64.bin"
             ;;
         aarch64|arm64)
-            xray_url="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.1.1/xray-lite-linux-arm64"
+            xray_url="https://github.com/Embeng123/vip-vpn/releases/download/xray-lite-1.1.1/xray-lite-linux-arm64.bin"
             ;;
         *)
             return 0

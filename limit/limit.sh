@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-GITHUB_REPO="${GITHUB_REPO:-azziz1601/vip}"
+GITHUB_REPO="${GITHUB_REPO:-Embeng123/vip-vpn}"
 VERSION="${VERSION:-latest}"
 RAW_REPO="https://raw.githubusercontent.com/${GITHUB_REPO}/main/"
 

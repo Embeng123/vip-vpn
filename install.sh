@@ -334,14 +334,17 @@ clear
     chown www-data.www-data $domainSock_dir
     
     # / / Ambil Xray Core Version Terbaru
-    # Pasang xray-lite-rs (auto amd64/arm64) dari GitHub Releases, fallback ke Xray-core jika release belum tersedia
+    # Pasang xray-lite 1.1.1 (auto amd64/arm64) dari Release repo sendiri,
+    # fallback ke Xray-core jika release belum tersedia.
+    # Catatan: Release saat ini hanya berisi binary amd64 (hasil rescue dari
+    # VPS); arm64 akan gagal download lalu jatuh ke fallback Xray-core.
     XRAY_LITE_OK=0
     case "$(uname -m)" in
         x86_64|amd64)
-            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-amd64"
+            XRAY_LITE_URL="https://github.com/Embeng123/vip-vpn/releases/download/xray-lite-1.1.1/xray-lite-linux-amd64.bin"
             ;;
         aarch64|arm64)
-            XRAY_LITE_URL="https://github.com/azziz1601/xray-lite-rs/releases/download/v1.0.0/xray-lite-linux-arm64"
+            XRAY_LITE_URL="https://github.com/Embeng123/vip-vpn/releases/download/xray-lite-1.1.1/xray-lite-linux-arm64.bin"
             ;;
         *)
             XRAY_LITE_URL=""
@@ -553,22 +556,13 @@ systemctl enable trip
 #SERVICE LIMIT QUOTA
 
 #SERVICE VMESS
-# // Installing UDP Mini (Rust badvpn-udpgw-rs v1.2.0 - auto amd64/arm64)
+# // Installing UDP Mini (Rust badvpn-udpgw-rs v1.2.0 dari repo sendiri)
 mkdir -p /usr/local/kyt/
 if [[ -x /usr/local/kyt/udp-mini ]] && /usr/local/kyt/udp-mini --version 2>&1 | grep -q "badvpn-udpgw-rs"; then
     echo "UDPGW Rust sudah terpasang, melewati instalasi ulang."
 else
-    case "$(uname -m)" in
-        x86_64|amd64)
-            UDPGW_URL="https://github.com/azziz1601/badvpn-udpgw-rs/releases/download/v1.2.0/badvpn-udpgw-linux-amd64"
-            ;;
-        aarch64|arm64)
-            UDPGW_URL="https://github.com/azziz1601/badvpn-udpgw-rs/releases/download/v1.2.0/badvpn-udpgw-linux-arm64"
-            ;;
-        *)
-            UDPGW_URL=""
-            ;;
-    esac
+    # Binary sudah ada di repo sendiri (limit/udp-mini, amd64).
+    UDPGW_URL="${REPO}limit/udp-mini"
     UDPGW_OK=0
     if [[ -n "$UDPGW_URL" ]]; then
         if (curl -fsSL "$UDPGW_URL" -o /tmp/udp-mini.new || wget -q -O /tmp/udp-mini.new "$UDPGW_URL"); then
@@ -581,9 +575,21 @@ else
         fi
         rm -f /tmp/udp-mini.new
     fi
+    # Fallback: build dari source (fork sendiri) — untuk arm64 / kalau binary gagal.
+    # Tidak lagi download dari repo author.
     if [[ "$UDPGW_OK" -eq 0 ]]; then
-        wget -q -O /usr/local/kyt/udp-mini "${REPO}limit/udp-mini"
-        chmod +x /usr/local/kyt/udp-mini
+        command -v cargo >/dev/null 2>&1 || apt-get install -y cargo >/dev/null 2>&1
+        rm -rf /tmp/badvpn-udpgw-rs
+        if git clone -q https://github.com/Embeng123/badvpn-udpgw-rs.git /tmp/badvpn-udpgw-rs >/dev/null 2>&1; then
+            if (cd /tmp/badvpn-udpgw-rs && cargo build --release >/dev/null 2>&1); then
+                if [[ -x /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw ]] && /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw --version 2>&1 | grep -q "badvpn-udpgw-rs"; then
+                    systemctl stop udp-mini-1 udp-mini-2 udp-mini-3 >/dev/null 2>&1
+                    mv -f /tmp/badvpn-udpgw-rs/target/release/badvpn-udpgw /usr/local/kyt/udp-mini
+                    UDPGW_OK=1
+                fi
+            fi
+        fi
+        rm -rf /tmp/badvpn-udpgw-rs
     fi
 fi
 wget -q -O /etc/systemd/system/udp-mini-1.service "${REPO}limit/udp-mini-1.service"
